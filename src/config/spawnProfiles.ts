@@ -96,7 +96,8 @@ export function getHarvesterBody(room: Room): BodyPartConstant[] {
     return [...FIXED_MINER_BODY];
   }
 
-  return twoToOneWorkMoveBody(room);
+  // 两个 WORK 一组之后，先用余量补一个 WORK，再补 MOVE。350 容量即可多采 2 能量/tick。
+  return clampByCapacity([...twoToOneWorkMoveBody(room), WORK, MOVE], room);
 }
 
 export function getLinkMinerWorkPartsForRegenSourceLevel(level: number): number {

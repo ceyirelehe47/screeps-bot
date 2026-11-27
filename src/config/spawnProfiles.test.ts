@@ -28,6 +28,18 @@ describe("spawnProfiles", () => {
     },
   );
 
+  it("前几座扩展建好后按实际容量增配采矿部件", () => {
+    for (const [capacity, work, move] of [
+      [300, 2, 1], [349, 2, 1], [350, 3, 1], [400, 3, 2], [450, 3, 2],
+      [500, 4, 2], [550, 4, 2], [600, 5, 2], [650, 5, 3], [1300, 5, 3],
+    ]) {
+      const body = spawnProfiles.harvester(makeRoom(capacity));
+      expect(body.filter(part => part === WORK)).toHaveLength(work);
+      expect(body.filter(part => part === MOVE)).toHaveLength(move);
+      expect(bodyCost(body)).toBeLessThanOrEqual(capacity);
+    }
+  });
+
   it("worker 在能量与体型边界按完整组缩放", () => {
     for (const [capacity, units] of [
       [300, 1], [399, 1], [400, 2], [3_199, 15], [3_200, 16], [3_399, 16],
