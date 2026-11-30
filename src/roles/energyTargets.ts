@@ -1,5 +1,6 @@
 import { executeTreasuryFencedTerminalCargo } from "@/runtime/treasuryTerminalCargo";
 import {
+  getAvailablePickupEnergy,
   getPickupReservationClaimAmount,
   getPickupTargetEnergyAmount,
   getReservedPickupTarget,
@@ -223,9 +224,21 @@ function getPreferredEnergyPickupCandidates(creep: Creep): EnergyPickupTarget[] 
       }))
       .filter((entry) => entry.amount > 0);
 
-    return scored
-      .sort((left, right) => Number(right.amount >= threshold) - Number(left.amount >= threshold) || left.distance - right.distance)
-      .map((entry) => entry.target);
+    scored.sort((left, right) => Number(right.amount >= threshold) - Number(left.amount >= threshold) || left.distance - right.distance);
+    const first = scored[0];
+    const controller = creep.room.controller;
+    if (first && first.distance > 1 && creep.memory.role === "worker" && controller?.my &&
+        creep.pos.getRangeTo(controller.pos) <= 3) {
+      const buffer = getProtoControllerLinkContainer(creep.room);
+      const index = buffer ? scored.findIndex(entry => entry.target.id === buffer.id && entry.distance <= 1) : -1;
+      if (buffer && index >= 0) {
+        // 就地取货和切换工作约两帧；远处往返还需两倍的移动距离。按可领取量比较。
+        const local = getAvailablePickupEnergy(creep, buffer);
+        const load = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), first.amount);
+        if (local * first.distance > load) scored.unshift(...scored.splice(index, 1));
+      }
+    }
+    return scored.map(entry => entry.target);
   });
 }
 

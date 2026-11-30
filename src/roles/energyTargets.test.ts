@@ -131,6 +131,34 @@ describe("energyTargets", () => {
     clearSpawnActiveCacheForTest();
   });
 
+  it.each([0, 245, 250])("控制器旁按可领取的余量决定是否回仓，已有预约 %i", reserved => {
+    // 图 10 第 49824 tick。有 250 能量的箱子就在工人旁，而仓库取满要走 19 tick。
+    const name = "E13S13";
+    const pos = (x: number, y: number): RoomPosition => ({
+      x, y, roomName: name, getRangeTo: (p: RoomPosition) => Math.max(Math.abs(x - p.x), Math.abs(y - p.y)),
+    } as RoomPosition);
+    const box = { id: "2bdab5dfca773d8", structureType: STRUCTURE_CONTAINER, pos: pos(34, 10),
+      store: createStore(250, 2000) } as unknown as StructureContainer;
+    const storage = { id: "c44cbb99eb2a5ec", structureType: STRUCTURE_STORAGE, pos: pos(21, 29),
+      store: createStore(69295, 1000000) } as unknown as StructureStorage;
+    const nearMine = { id: "03c0b78a959ab83", structureType: STRUCTURE_CONTAINER, pos: pos(24, 37),
+      store: createStore(1310, 2000) } as unknown as StructureContainer;
+    const farMine = { id: "af9fb79229d6c8f", structureType: STRUCTURE_CONTAINER, pos: pos(14, 34),
+      store: createStore(420, 2000) } as unknown as StructureContainer;
+    const room = createRoom({ name, structures: [box, nearMine, farMine, storage], storage,
+      controller: { my: true, level: 4, pos: pos(35, 9) } as StructureController });
+    Game.rooms[name] = room;
+    const worker = createCreep(room);
+    Object.assign(worker, {name: "worker-48385", memory: {role: "worker"}, pos: pos(33, 10), store: createStore(0, 300)});
+    const other = createCreep(room);
+    Game.creeps = { [worker.name]: worker, [other.name]: other };
+    getProtoControllerLinkContainer.mockReturnValue(box);
+    Game.time = 49824;
+    if (reserved) expect(reservePickupTarget(other, box, reserved)).toBe(true);
+    pickupEnergyFromPreferredTarget(worker);
+    expect(worker.withdraw).toHaveBeenCalledWith(reserved ? storage : box, RESOURCE_ENERGY);
+  });
+
   it.each([50, 40])("容器有 50 能量且已预约 %i 时，仅领取可用量或改取小堆", reserved => {
     const container = { id: "container", structureType: STRUCTURE_CONTAINER, pos: createPos(25), store: createStore(50, 2000) } as unknown as StructureContainer;
     const pile = { id: "pile", resourceType: RESOURCE_ENERGY, amount: 8, pos: createPos(26) } as Resource;
