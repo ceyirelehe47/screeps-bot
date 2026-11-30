@@ -122,3 +122,39 @@ describe("harvesterRole – pre-spawn overlap (two harvesters for same source)",
     expect(moveToTarget).not.toHaveBeenCalledWith(creep, source);
   });
 });
+
+describe("已占领房间沿用矿边的旧箱", () => {
+  // 图10，tick 80192。两个蓝图站位都只有地面能量，邻矿旧箱分别还可存 1640 和 2000。
+  test.each([
+    ["bff3818c326e41cfd8000992", 40, 29, 39, 28, 41, 28, 1640],
+    ["1c2ddd03988d80b1180f0780", 13, 7, 14, 6, 12, 7, 2000],
+  ] as const)("矿工从空的蓝图站位移到已建矿箱 %s", (id, x, y, px, py, bx, by, free) => {
+    const name = "E14S13";
+    const mine = makeSource(id, x, y, name);
+    const creep = makeCreep(px, py, name);
+    Object.assign(mine.room, { controller: { my: true } });
+    Object.assign(creep.room, { controller: { my: true } });
+    const box = { pos: new MockPos(bx, by, name), structureType: STRUCTURE_CONTAINER, store: { getFreeCapacity: () => free } };
+    jest.spyOn(mine.pos, "findInRange").mockReturnValue([box]);
+    jest.spyOn(box.pos, "findInRange").mockReturnValue([mine]);
+    (Game.getObjectById as jest.Mock).mockReturnValue(mine);
+    (getPlannedSourceContainerPos as jest.Mock).mockReturnValue(creep.pos);
+
+    harvesterRole(id).source(creep as unknown as Creep);
+    expect(moveToTarget).toHaveBeenCalledWith(creep, box.pos, 0, expect.objectContaining({ allowSourceContainerTarget: true }));
+    expect(creep.harvest).not.toHaveBeenCalled();
+  });
+
+  test.each(["planned", "shared", "full", "remote"])("保留原站位 %s", scenario => {
+    const creep = makeCreep(workPos.x, workPos.y, ROOM);
+    Object.assign(source.room, { controller: { my: scenario !== "remote" } });
+    const box = { pos: new MockPos(10, 9, ROOM), structureType: STRUCTURE_CONTAINER,
+      store: { getFreeCapacity: () => scenario === "full" ? 0 : 2000 } };
+    jest.spyOn(source.pos, "findInRange").mockReturnValue([box]);
+    jest.spyOn(box.pos, "findInRange").mockReturnValue(scenario === "shared" ? [source, makeSource("second", 9, 9, ROOM)] : [source]);
+    if (scenario === "planned") workPos.setLookFor(LOOK_STRUCTURES, [{ structureType: STRUCTURE_CONTAINER }]);
+    harvesterRole(SOURCE_ID).source(creep as unknown as Creep);
+    expect(moveToTarget).not.toHaveBeenCalled();
+    expect(creep.harvest).toHaveBeenCalledWith(source);
+  });
+});
