@@ -7,6 +7,12 @@ import { releasePickupReservation } from "@/runtime/energyPickupReservation";
 
 export const workerRole: RoleFactory = () => ({
   source: (creep): boolean => {
+    const controller = creep.room.controller;
+    // 同帧从工作切到取能时，withdraw 的到账量要到下一帧才能读到。
+    if (controller?.my && creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0 && creep.pos.getRangeTo(controller.pos) <= 3) {
+      releasePickupReservation(creep);
+      return true;
+    }
     const result = pickupEnergyFromPreferredTarget(creep, { swampCost: 8 });
     const shouldSwitchToTarget = result.picked || creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0
       || !result.outOfRange && creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0;

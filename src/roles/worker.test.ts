@@ -1,3 +1,4 @@
+import { MockPos } from "@mock/powerBank";
 jest.mock("@/roles/energyTargets", () => ({
   pickupEnergyFromPreferredTarget: jest.fn(),
 }));
@@ -169,6 +170,20 @@ describe("workerRole", () => {
       expect(mockedPickupEnergy).toHaveBeenCalledWith(creep, { swampCost: 8 });
       expect(mockedReleasePickupReservation).toHaveBeenCalledWith(creep);
     }
+  });
+
+  it("图10工人已在控制器旁领取100能量，下一帧直接接受工作", () => {
+    const roomName = "E13S13";
+    const { creep } = createCreep(100, 300);
+    Object.assign(creep, {
+      name: "worker-49452",
+      pos: new MockPos(34, 11, roomName),
+      room: { name: roomName, controller: { my: true, pos: new MockPos(35, 9, roomName) } },
+    });
+    mockedPickupEnergy.mockReturnValue({ picked: false, outOfRange: true });
+    expect(workerRole().source!(creep)).toBe(true);
+    expect(mockedPickupEnergy).not.toHaveBeenCalled();
+    expect(mockedReleasePickupReservation).toHaveBeenCalledWith(creep);
   });
 
   it("stays in source while no pickup exists or energy movement is pending", () => {
