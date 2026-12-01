@@ -148,6 +148,39 @@ function makeCreep(opts: {
 }
 
 describe("外矿入口 link 卸载", () => {
+  it("没有仓库的母房先填孵化设施，满载时到 Spawn 旁交给本地单位取用", () => {
+    const spawn = { id: "home-spawn", my: true, structureType: STRUCTURE_SPAWN,
+      isActive: () => true, pos: makePos(25, 25, "W1N1"), store: createStore({}, 300) } as StructureSpawn;
+    const home = makeRoom("W1N1", { structures: [spawn] });
+    Object.assign(spawn, { room: home });
+    Object.assign(home, { controller: { my: true, level: 1 } });
+    Game.rooms = { W1N1: home };
+    Game.spawns = { Spawn1: spawn };
+    const creep = makeCreep({ room: home, energy: 100 });
+    const near = jest.fn(() => false);
+    Object.assign(creep.pos, { isNearTo: near });
+    creep.drop = jest.fn(() => OK);
+    Memory.data = { remoteMining: { W5N5: { sourceRoom: home.name, targetRoom: "W5N5", status: "active",
+      sourceIds: ["s1"], assignedAt: 1, updatedAt: 1 } } };
+    const task = Memory.data.remoteMining!.W5N5;
+    const role = remoteMiningCarrierRole("W5N5", "s1");
+    role.target(creep);
+    expect(creep.transfer).toHaveBeenCalledWith(spawn, RESOURCE_ENERGY);
+    Object.assign(spawn, { store: createStore({ energy: 300 }, 300) });
+    Game.time++;
+    role.target(creep);
+    expect(moveToTarget).toHaveBeenCalledWith(creep, spawn, 1);
+    expect(creep.drop).not.toHaveBeenCalled();
+    near.mockReturnValue(true);
+    expect(role.target(creep)).toBe(true);
+    expect(creep.drop).toHaveBeenCalledWith(RESOURCE_ENERGY);
+    expect(task.lastHomeUnloadAt).toBeUndefined();
+    const unloadedAt = Game.time++;
+    creep.store = createStore({}, 100);
+    role.source(creep);
+    expect(task.lastHomeUnloadAt).toBe(unloadedAt);
+  });
+
   it("送到已规划入口 link，满载等待发送时不会反向走回 storage", () => {
     const structures: Structure[] = [];
     const home = makeRoom("W1N1", { structures });

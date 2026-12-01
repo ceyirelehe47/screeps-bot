@@ -5,6 +5,7 @@ import {
   getWorkerCap,
 } from "@/runtime/roomWorkforce";
 import { clearWorkerTaskBoardForTest, getWorkerTasksByRoom } from "@/runtime/workerTaskPool";
+import { getCreepConfigService } from "@/runtime/runtimeServices";
 import type { WorkerTask } from "@/types/system";
 
 function createSource(id: string, roomName: string, hasLink = false): Source {
@@ -96,6 +97,77 @@ function getInventoryConfigNames(room: Room): string[] {
 describe("roomWorkforce", () => {
   beforeEach(() => {
     clearWorkerTaskBoardForTest();
+  });
+
+  it("RCL2 出生点堆积实卸能量后才加工人，保留孵化补能并遵守人员上限", () => {
+    const room = createRoom({ level: 2 });
+    Object.assign(room, { energyCapacityAvailable: 550 });
+    Memory.cfg = { remoteMining: { earlyRooms: [room.name] } };
+    const task = { sourceRoom: room.name, targetRoom: "W1N2", status: "active" as const,
+      assignedAt: 1, updatedAt: Game.time, sourceIds: [], lastHomeUnloadAt: Game.time };
+    const pile = { resourceType: RESOURCE_ENERGY, amount: 4497, pos: { x: 26 } };
+    const spawn = { pos: { inRangeTo: (pos: { x: number }) => Math.abs(pos.x - 25) <= 2 } };
+    const original = room.find.bind(room);
+    room.find = ((type: FindConstant) => {
+      if (type === FIND_MY_SPAWNS) return [spawn];
+      if (type === FIND_DROPPED_RESOURCES) return [pile, { ...pile, amount: 10000, pos: { x: 4 } },
+        { ...pile, amount: 10000, resourceType: RESOURCE_UTRIUM }];
+      return original(type);
+    }) as Room["find"];
+
+    expect(getDesiredWorkerCount(room)).toBe(4);
+    Memory.data = { remoteMining: { W1N2: task } } as Memory["data"];
+    expect(getDesiredWorkerCount(room)).toBe(5);
+    pile.amount = 2500;
+    expect(getDesiredWorkerCount(room)).toBe(4);
+    getCreepConfigService().set(room.name + ":worker:4", { roomName: room.name, role: "worker", args: [] });
+    expect(getDesiredWorkerCount(room)).toBe(5);
+    pile.amount = 9000;
+    expect(getDesiredWorkerCount(room)).toBe(6);
+    Memory.cfg = { ...Memory.cfg, worker: { maxPerRoom: 5 } };
+    expect(getDesiredWorkerCount(room)).toBe(5);
+    task.lastHomeUnloadAt = Game.time - CREEP_LIFE_TIME - 1;
+    expect(getDesiredWorkerCount(room)).toBe(4);
+  });
+
+  it("图11第11165 tick，控制器容器积满且出生点留足补能时增配一名工人", () => {
+    Game.time = 11165;
+    const room = createRoom({ name: "E13S17", level: 2 });
+    Memory.cfg = { remoteMining: { earlyRooms: [room.name] } };
+    const origin = (x: number, y: number) => ({
+      x, y, inRangeTo: (pos: RoomPosition, range: number) =>
+        Math.max(Math.abs(x - pos.x), Math.abs(y - pos.y)) <= range,
+    });
+    Object.assign(room.controller!, { my: true, pos: origin(36, 21) });
+    Object.assign(room, { energyAvailable: 208, energyCapacityAvailable: 550 });
+    Memory.data = { remoteMining: { E13S16: {
+      sourceRoom: room.name, targetRoom: "E13S16", status: "active", assignedAt: 60,
+      updatedAt: 11149, lastHomeUnloadAt: 11143, sourceIds: [],
+    } } } as Memory["data"];
+    const spawn = { pos: origin(18, 37) };
+    const piles = [[35, 43, 3157], [10, 20, 2591], [19, 37, 1610], [19, 36, 752],
+      [19, 38, 576], [33, 21, 1064], [23, 35, 286]].map(([x, y, amount]) =>
+      ({ pos: origin(x, y), resourceType: RESOURCE_ENERGY, amount }));
+    const boxes = [[33, 21], [34, 20]].map(([x, y]) => ({
+      structureType: STRUCTURE_CONTAINER, pos: origin(x, y),
+      store: { getUsedCapacity: (resource: ResourceConstant) => resource === RESOURCE_ENERGY ? 2000 : 0 },
+    }));
+    const original = room.find.bind(room);
+    room.find = ((type: FindConstant) => {
+      if (type === FIND_MY_SPAWNS) return [spawn];
+      if (type === FIND_DROPPED_RESOURCES) return piles;
+      if (type === FIND_STRUCTURES) return boxes;
+      return original(type);
+    }) as Room["find"];
+
+    expect(getDesiredWorkerCount(room)).toBe(5);
+    // 把容器移到外侧矿口后，库存尚未到工位。
+    for (const box of boxes) box.pos = origin(10, 20);
+    expect(getDesiredWorkerCount(room)).toBe(4);
+    for (const box of boxes) box.pos = origin(33, 21);
+    // 出生点连一次满额补能都没有时，保留常规阵容。
+    for (const pile of piles) pile.amount = 0;
+    expect(getDesiredWorkerCount(room)).toBe(4);
   });
 
   it("clamps worker cap to the supported range", () => {

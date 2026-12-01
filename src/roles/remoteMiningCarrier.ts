@@ -99,6 +99,16 @@ function getCarriedEnergy(creep: Creep): number {
   return creep.store.getUsedCapacity(RESOURCE_ENERGY);
 }
 
+function confirmHomeUnload(creep: Creep, home: string, targetRoom: string): void {
+  const pending = creep.memory._rmcUnload;
+  if (!pending || pending.tick === Game.time) return;
+  delete creep.memory._rmcUnload;
+  if (pending.tick !== Game.time - 1 || pending.targetRoom !== targetRoom || creep.room.name !== home ||
+      getCarriedEnergy(creep) >= pending.energy) return;
+  const task = Memory.data?.remoteMining?.[targetRoom];
+  if (task?.sourceRoom === home && task.assignedAt <= pending.tick) task.lastHomeUnloadAt = pending.tick;
+}
+
 function getFreeCapacity(creep: Creep): number {
   return creep.store.getFreeCapacity(RESOURCE_ENERGY);
 }
@@ -214,7 +224,7 @@ function selectBestSourceTarget(room: Room, targetRoom: string): {
   return candidates[0];
 }
 
-/** Get delivery target: storage first, then terminal. */
+/** 成熟房沿用仓库和终端；开荒房把收入直接送给孵化设施。 */
 function getDeliveryTarget(homeRoomName: string): AnyStoreStructure | null {
   const homeRoom = Game.rooms[homeRoomName];
   if (!homeRoom) {
@@ -229,6 +239,15 @@ function getDeliveryTarget(homeRoomName: string): AnyStoreStructure | null {
     return homeRoom.terminal;
   }
 
+  if (!homeRoom.storage && !homeRoom.terminal && homeRoom.controller?.my) {
+    const ctx = getRoomContext(homeRoom);
+    const consumers = ctx?.getMyStructures() ?? homeRoom.find(FIND_MY_STRUCTURES);
+    for (const structure of consumers) {
+      if ((structure.structureType === STRUCTURE_SPAWN || structure.structureType === STRUCTURE_EXTENSION) &&
+          (structure as StructureSpawn | StructureExtension).store.getFreeCapacity(RESOURCE_ENERGY) > 0 &&
+          structure.isActive()) return structure as StructureSpawn | StructureExtension;
+    }
+  }
   return null;
 }
 
@@ -236,6 +255,7 @@ export const remoteMiningCarrierRole: RoleFactory = (targetRoom: string, sourceI
   return {
     source: (creep): boolean => {
       const homeRoomName = getHomeRoomName(creep);
+      confirmHomeUnload(creep, homeRoomName, targetRoom);
 
       if (isRemoteSuspendedOrDangerous(targetRoom)) {
         delete creep.memory._rmcSelectedSource;
@@ -322,6 +342,7 @@ export const remoteMiningCarrierRole: RoleFactory = (targetRoom: string, sourceI
 
     target: (creep): boolean => {
       const homeRoomName = getHomeRoomName(creep);
+      confirmHomeUnload(creep, homeRoomName, targetRoom);
       const suspended = isRemoteSuspendedOrDangerous(targetRoom);
 
       if (isEmpty(creep)) {
@@ -351,6 +372,20 @@ export const remoteMiningCarrierRole: RoleFactory = (targetRoom: string, sourceI
 
       const target = measureCreepDecision(() => getRemoteEntranceDeliveryLink(creep, targetRoom) ?? getDeliveryTarget(homeRoomName));
       if (!target) {
+        // 没有仓库且孵化设施已满时在母房卸货，worker 可以取用，运输兵也能继续下一趟。
+        if (!creep.room.storage && !creep.room.terminal && creep.room.controller?.my) {
+          const spawn = getTickContextService().getPrimarySpawnByRoom(homeRoomName);
+          if (spawn) {
+            if (!creep.pos.isNearTo(spawn)) {
+              moveToTarget(creep, spawn, 1);
+              return false;
+            }
+            if (measureCreepIntent(() => creep.drop(RESOURCE_ENERGY)) === OK) {
+              creep.memory._rmcUnload = { targetRoom, tick: Game.time, energy: getCarriedEnergy(creep) };
+              return true;
+            }
+          }
+        }
         clearMovementState(creep);
         return false;
       }
@@ -360,6 +395,7 @@ export const remoteMiningCarrierRole: RoleFactory = (targetRoom: string, sourceI
         moveToTarget(creep, target, 1);
         return false;
       }
+      if (code === OK) creep.memory._rmcUnload = { targetRoom, tick: Game.time, energy: getCarriedEnergy(creep) };
       clearMovementState(creep);
 
       if (isEmpty(creep)) {

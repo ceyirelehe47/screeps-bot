@@ -9,6 +9,8 @@ import {
 import { getCreepAssignmentState } from "@/runtime/creepAssignmentState";
 import { measureCreepDecision } from "@/runtime/cpuPhaseProfiler";
 import { getCreepConfigService, getTickContextService } from "@/runtime/runtimeServices";
+import { isRoomInReserveMode } from "@/runtime/roomReserve";
+import { earlyRemoteMiningEnabled, hasRecentHomeUnload } from "@/runtime/openingRemoteEconomy";
 import { isDefenseMode } from "@/runtime/defenseMode";
 import { getSafeZone } from "@/runtime/safeZone";
 import { isInsideSafeZone } from "@/runtime/safeZoneHelpers";
@@ -40,6 +42,8 @@ export function deferUnreachableWorkerTask(creep: Creep, task: WorkerTask): void
 }
 const RAMPART_EMERGENCY_TARGET_HITS = 6000;
 const RAMPART_NORMAL_REPAIR_PRIORITY = 320;
+const RAMPART_DEFERRED_REPAIR_PRIORITY = 280;
+const RAMPART_REPAIR_BATCH = 50_000;
 type PlannedLayout = { [structureType: string]: { x: number; y: number }[] };
 type StructureWithOptionalOwner = Structure<StructureConstant> & {
   my?: boolean;
@@ -290,6 +294,10 @@ function upsertTask(roomName: string, task: WorkerTask): void {
     return;
   }
 
+  if (task.type === "repair" && task.priority < current.priority) {
+    const ref = createTaskRef(current);
+    if (ref) workerSlotClaimPort.releaseTask(ref, current);
+  }
   current.type = task.type;
   current.targetId = task.targetId;
   current.priority = task.priority;
@@ -351,8 +359,26 @@ function createUpgradeTask(room: Room): WorkerTask | null {
   };
 }
 
+function canDeferOpeningRampartRepair(room: Room, ramparts: readonly StructureRampart[]): boolean {
+  if (room.controller?.level !== 3 || Game.gcl?.level !== 1 || !earlyRemoteMiningEnabled(room.name) ||
+      room.controller.upgradeBlocked || isRoomInReserveMode(room.name) || isDefenseMode(room.name) ||
+      ramparts.some(wall => wall.hits < RAMPART_REPAIR_BATCH)) return false;
+  const context = getTickContextService().getRoomContext(room);
+  if (!context || !context.getTowers().some(tower => tower.isActive() && tower.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST) ||
+      context.getHostileCreeps().length || context.getHostilePowerCreeps().length) return false;
+
+  let supplied = false;
+  for (const route of Object.values(Memory.data?.remoteMining ?? {})) {
+    if (route.sourceRoom !== room.name) continue;
+    const threatAt = Math.max(route.lastThreatAt ?? -Infinity, route.lastDefenseThreatAt ?? -Infinity);
+    if (route.status === "defending" || route.status === "suspended" || Game.time - threatAt <= CREEP_LIFE_TIME) return false;
+    if (route.sourceIds.length >= 2 && hasRecentHomeUnload(route)) supplied = true;
+  }
+  return supplied;
+}
+
 function createRampartRepairTask(rampart: StructureRampart, previousTarget?: number): WorkerTask {
-  const targetHits = Math.min(rampart.hitsMax, previousTarget ?? rampart.hits + 50_000);
+  const targetHits = Math.min(rampart.hitsMax, previousTarget ?? rampart.hits + RAMPART_REPAIR_BATCH);
   const remaining = Math.max(0, targetHits - rampart.hits);
   const priority = RAMPART_NORMAL_REPAIR_PRIORITY;
   const repairMode: "normal" = "normal";
@@ -555,7 +581,9 @@ export function refreshWorkerTasks(): void {
         activeAssignedNormalRepairTask.repairTargetHits !== undefined &&
         selectedNormalRampart.hits < activeAssignedNormalRepairTask.repairTargetHits
         ? activeAssignedNormalRepairTask.repairTargetHits : undefined;
-      upsertTask(room.name, createRampartRepairTask(selectedNormalRampart, previousTarget));
+      const task = createRampartRepairTask(selectedNormalRampart, previousTarget);
+      if (canDeferOpeningRampartRepair(room, weakRamparts)) task.priority = RAMPART_DEFERRED_REPAIR_PRIORITY;
+      upsertTask(room.name, task);
     }
     destroyIllegalStructures(room);
 

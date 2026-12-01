@@ -1,5 +1,7 @@
 import { runIsolatedRoomOperation } from "@/runtime/runtimeIsolation";
 import { createOutboundLifecycle, orderOutboundWork } from "@/runtime/outboundMissionLifecycle";
+import { earlyRemoteMiningEnabled } from "@/runtime/openingRemoteEconomy";
+import { getHarvesterBody } from "@/config/spawnProfiles";
 import { retireCreep } from "@/runtime/retirement";
 import { isDue } from "@/runtime/cadence";
 import { searchPlanningPath } from "@/movement/pathSearch";
@@ -41,6 +43,7 @@ export interface RemoteMiningTask {
   assignedAt: number;
   updatedAt: number;
   lastVerifiedAt?: number;
+  lastHomeUnloadAt?: number;
   workerIdleSince?: number;
   suspendReason?: RemoteSuspendReason | string;
   suspendedAt?: number;
@@ -630,7 +633,7 @@ function processScoutLifecycle(store: Record<string, RemoteMiningTask>, config: 
     }
 
     const sources = visibleRoom.find(FIND_SOURCES);
-    if (sources.length !== 2) {
+    if (!canMineSourceCount(task.sourceRoom, sources.length)) {
       abandonTask(task, "not_dual_source");
       removeScoutFromSpawnQueues(task.sourceRoom, task.targetRoom);
       removeScoutConfig(task.sourceRoom, task.targetRoom);
@@ -1077,13 +1080,26 @@ export function processRemoteConstruction(
 
 // ─── Config lifecycle ────────────────────────────────────────────
 
-// RCL7 is the minimum for remote mining — below that the room lacks the infrastructure
-// to support cross-room logistics (terminal, factory, enough spawn capacity for large haulers).
 function isSourceRoomValidForRemote(sourceRoomName: string): boolean {
   const room = Game.rooms[sourceRoomName];
-  if (!room) return false;
-  if (!room.controller || !room.controller.my) return false;
-  return room.controller.level >= 7;
+  if (!room?.controller?.my) return false;
+  return room.controller.level >= 7 || earlyRemoteMiningEnabled(sourceRoomName);
+}
+
+/** 开新线要先有本地采运；已有矿线在本地换班期间仍能回货。 */
+function canOpenRemoteFrom(room: Room): boolean {
+  if (!isSourceRoomValidForRemote(room.name)) return false;
+  if (room.controller!.level >= 7) return true;
+  const tickContext = getTickContextService();
+  if (!tickContext.getPrimarySpawnByRoom(room.name)) return false;
+  const residents = tickContext.getCreepsByRoom(room.name).filter(creep =>
+    !creep.spawning && (!creep.memory.configName || creep.memory.configName.startsWith(room.name + ":")));
+  return residents.some(creep => creep.memory.role === "harvester" || creep.memory.role === "miner") &&
+    residents.some(creep => creep.memory.role === "carrier");
+}
+
+function canMineSourceCount(home: string, count: number): boolean {
+  return count === 2 || (count === 1 && (Game.rooms[home]?.controller?.level ?? 8) < 7);
 }
 
 function remoteSourceBlocker(roomName: string): "source_room_invalid" | "source_room_defense_mode" | undefined {
@@ -1186,18 +1202,20 @@ function reconcileStaleCarrierConfigs(task: RemoteMiningTask): void {
 
 function upsertHarvesterConfigs(task: RemoteMiningTask): void {
   const creepConfigs = getCreepConfigService();
+  const home = Game.rooms[task.sourceRoom];
+  // 常规跨房矿工要 750 能量；小房按实际容量出采矿体，避免它卡住整个出生队列。
+  const body = home && home.energyCapacityAvailable < 5 * (BODYPART_COST[WORK] + BODYPART_COST[MOVE])
+    ? getHarvesterBody(home) : undefined;
   for (const sourceId of task.sourceIds) {
     const configName = getRemoteMiningHarvesterConfigName(
       task.sourceRoom,
       task.targetRoom,
       sourceId,
     );
-    creepConfigs.upsert(
-      configName,
-      "colonizerHarvester",
-      [task.targetRoom, sourceId],
-      task.sourceRoom,
-    );
+    creepConfigs.set(configName, {
+      role: "colonizerHarvester", args: [task.targetRoom, sourceId], roomName: task.sourceRoom,
+      ...(body ? { body } : {}),
+    });
   }
 }
 
@@ -1705,7 +1723,7 @@ export function runRemoteMining(): void {
       if (!room.controller || !room.controller.my) {
         return false;
       }
-      return room.controller.level >= 7 && canStartOutboundMission(room.name, "income", "remoteMining");
+      return canOpenRemoteFrom(room) && canStartOutboundMission(room.name, "income", "remoteMining");
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -1762,7 +1780,7 @@ export function runRemoteMining(): void {
       }
 
       const sources = visibleRoom.find(FIND_SOURCES);
-      if (sources.length !== 2) {
+      if (!canMineSourceCount(sourceRoom.name, sources.length)) {
         continue;
       }
 

@@ -323,6 +323,8 @@ declare global {
       allowedTransitRooms?: string[];
     }>;
     remoteMining?: {
+      /** 允许在 RCL7 之前启动邻房外矿的母房。 */
+      earlyRooms?: string[];
       enabled?: boolean;
       scanInterval?: number;
       roadInterval?: number;

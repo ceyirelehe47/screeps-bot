@@ -190,6 +190,45 @@ describe("runRemoteMining first come assignment", () => {
     expect(worker.memory.configName).toBeUndefined();
   });
 
+  it("RCL1 本地采运就绪后开发单矿邻房，300 容量能支付矿工体型", () => {
+    const home = createRclRoom("W1N1", 1);
+    home.energyCapacityAvailable = 300;
+    const remote = createVisibleTargetRoom("W1N2", { sources: [createSource("early")] });
+    Game.rooms = { W1N1: home, W1N2: remote };
+    Game.spawns.Spawn1 = createSpawn(home);
+    Memory.data = {};
+    setupGameMap({ W1N1: { "5": "W1N2" } });
+    Memory.cfg = { remoteMining: { earlyRooms: [home.name] } };
+    runRemoteMining();
+    expect(ensureRemoteMiningStore().W1N2).toBeUndefined();
+    Game.creeps = Object.fromEntries(["harvester", "carrier"].map(role => [role, {
+      name: role, room: home, memory: { role },
+    } as Creep]));
+    for (const earlyRooms of [undefined, ["W9N9"]]) {
+      Memory.cfg = { remoteMining: { earlyRooms } };
+      Game.time += getRemoteMiningConfig().scanInterval;
+      runRemoteMining();
+      expect(ensureRemoteMiningStore().W1N2).toBeUndefined();
+    }
+    Memory.cfg!.remoteMining!.earlyRooms = [home.name];
+    Game.time += getRemoteMiningConfig().scanInterval;
+    runRemoteMining();
+    const store = ensureRemoteMiningStore();
+    expect(store.W1N2).toMatchObject({ status: "active", sourceIds: ["early"] });
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    const miner = Object.values(ensureConfigStore()).find(c => c.role === "colonizerHarvester");
+    expect(miner?.body).toEqual([WORK, WORK, MOVE]);
+    Game.creeps = {};
+    Game.time++;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(store.W1N2.status).toBe("active");
+    expect(Object.values(ensureConfigStore()).some(c => c.role === "remoteMiningReserver")).toBe(false);
+    Memory.cfg!.remoteMining!.earlyRooms = [];
+    Game.time++;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(store.W1N2).toMatchObject({ status: "suspended", suspendReason: "source_room_invalid" });
+  });
+
   it("creates active task for visible cardinal room with exactly two sources", () => {
     const rcl7Room = createRclRoom("W1N1", 7);
     const targetRoom = createVisibleTargetRoom("W1N0", {
@@ -254,7 +293,7 @@ describe("remote Invader Core clearance", () => {
     return task;
   }
 
-  it("低于 RCL7 的母房暂停既有任务，恢复等级后再侦察", () => {
+  it("低于 RCL7 的未启用母房暂停既有任务，恢复等级后再侦察", () => {
     const task = setupTask();
     Game.rooms.W1N1 = createRclRoom("W1N1", 6);
     processRemoteConfigLifecycle(store, getRemoteMiningConfig());

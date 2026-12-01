@@ -1,3 +1,6 @@
+import { earlyRemoteMiningEnabled, hasRecentHomeUnload } from "@/runtime/openingRemoteEconomy";
+import { spawnProfiles } from "@/config/spawnProfiles";
+import { getCreepConfigService } from "@/runtime/runtimeServices";
 import { hasSourceAdjacentLink } from "@/runtime/sourceLink";
 import { isRoomInReserveMode } from "@/runtime/roomReserve";
 import { peekWorkerTasksByRoom } from "@/runtime/workerTaskPool";
@@ -141,6 +144,39 @@ export function getWorkerCap(): number {
   return clamp(cap, 1, 10);
 }
 
+/** RCL2–3 外矿已回款时，用出生点余粮和控制器旁的容器存量供养额外工人。 */
+function getFreightFundedWorkers(room: Room, base: number, cap: number): number {
+  const imported = Object.values(Memory.data?.remoteMining ?? {}).some(task =>
+    task.sourceRoom === room.name && hasRecentHomeUnload(task));
+  if (!imported) return 0;
+  const spawns = room.find(FIND_MY_SPAWNS);
+  let available = room.find(FIND_DROPPED_RESOURCES).reduce((sum, pile) =>
+    sum + (pile.resourceType === RESOURCE_ENERGY && spawns.some(spawn => spawn.pos.inRangeTo(pile.pos, 2)) ? pile.amount : 0), 0);
+  // 给常规阵容留下完整的一次孵化补能，只有余量才用于新增岗位。
+  available -= room.energyCapacityAvailable;
+  if (available <= 0) return 0;
+
+  const controller = room.controller;
+  if (controller) {
+    for (const structure of room.find(FIND_STRUCTURES)) {
+      if (structure.structureType === STRUCTURE_CONTAINER && controller.pos.inRangeTo(structure.pos, 3)) {
+        available += structure.store.getUsedCapacity(RESOURCE_ENERGY);
+      }
+    }
+  }
+  const lifetime = spawnProfiles.worker(room).reduce((energy, part) =>
+    energy + BODYPART_COST[part] + (part === WORK ? CREEP_LIFE_TIME : 0), 0);
+  let extra = 0;
+  while (extra < 2 && base + extra < cap) {
+    const slot = formatRoomWorkforceConfigName(room.name, "worker", base + extra);
+    const existing = getCreepConfigService().get(slot)?.roomName === room.name;
+    if (available < (existing ? lifetime / 2 : lifetime)) break;
+    available -= lifetime;
+    extra++;
+  }
+  return extra;
+}
+
 function getDesiredWorkerCountDecision(room: Room): WorkerCountDecision {
   const cap = getWorkerCap();
   const rcl = room.controller?.level ?? 1;
@@ -162,6 +198,11 @@ function getDesiredWorkerCountDecision(room: Room): WorkerCountDecision {
 
   if (hasNormalRepairTask(room)) {
     desired += 1;
+  }
+
+  if ((rcl === 2 || rcl === 3) && desired < cap && !room.storage &&
+      earlyRemoteMiningEnabled(room.name) && !isRoomInReserveMode(room.name)) {
+    desired += getFreightFundedWorkers(room, desired, cap);
   }
 
   return {

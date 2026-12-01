@@ -29,6 +29,7 @@ import {
   refreshWorkerTasks,
   releaseWorkerTask,
 } from "@/runtime/workerTaskPool";
+import { getDesiredWorkerCount } from "@/runtime/roomWorkforce";
 import type { RoleName, WorkerTask } from "@/types/system";
 
 type RuntimeGlobal = typeof global & {
@@ -354,6 +355,102 @@ describe("workerTaskPool legacy refresh and cleanup characterization", () => {
       objects[site.id] = site;
     }
   }
+
+  it("图11第25651 tick，双矿回款且墙体稳固时把在岗修理工转去升级", () => {
+    const structures: Structure[] = [];
+    const room = createOwnedRoom("E13S17", { level: 3, structures, myStructures: structures });
+    Object.assign(room.controller!, { id: "8d66e075407b05daffcbc9f1", pos: createPos(room.name, 36, 21) });
+    Object.assign(room, { energyAvailable: 102, energyCapacityAvailable: 800 });
+    const walls = [
+      ["ab6a0903a51ec8d", 93501, 47, 19],
+      ["a2ba09079dc2db2", 94101, 47, 20],
+      ["20e809080806252", 91501, 47, 21],
+      ["5ac5091007a9d00", 82901, 47, 22],
+      ["394009103e48357", 84101, 47, 23],
+      ["db60091562518a5", 83201, 41, 7],
+      ["49910915e2fa92b", 83801, 42, 7],
+      ["563a091b74da8d7", 85901, 42, 6],
+      ["fe57091c2ddcc21", 83501, 20, 48],
+      ["8d9f09228d75168", 93701, 3, 19],
+      ["a18a09228d7d1af", 85001, 4, 19],
+      ["42dc09296f1272b", 103101, 6, 19],
+      ["99c30929b251e8b", 77301, 5, 19],
+      ["7e5b0930fbfcb5d", 83401, 7, 11],
+      ["9e310930fbff91c", 81601, 8, 11],
+      ["0cd10933d36a9de", 108601, 33, 19],
+      ["1e3e0934193003e", 115601, 31, 20],
+      ["cd6a093cc1a2f46", 85601, 33, 21],
+      ["214b093cf7d11e2", 77201, 32, 19],
+      ["e1be094101eb82c", 107201, 34, 22],
+    ] as const;
+    for (const [id, hits, x, y] of walls) {
+      structures.push({ id, room, my: true, hits, hitsMax: 1_000_000, pos: createPos(room.name, x, y),
+        structureType: STRUCTURE_RAMPART } as StructureRampart);
+    }
+    const tower = { id: "386f07c9d6739d6", room, my: true, pos: createPos(room.name, 4, 23),
+      structureType: STRUCTURE_TOWER, store: { energy: 790 }, isActive: () => true };
+    structures.push(tower as unknown as StructureTower);
+    registerRoomTargets(room);
+
+    Game.time = 25651;
+    Game.gcl = { level: 1, progress: 163355, progressTotal: 1000000 };
+    Memory.cfg = { ...Memory.cfg, remoteMining: { earlyRooms: [room.name] } };
+    const mine = { sourceRoom: room.name, targetRoom: "E13S16", sourceIds: ["92489553d4356657fd9da42a", "92046d866d32c424ba56022e"] as Id<Source>[],
+      status: "active" as const, assignedAt: 60, updatedAt: 303, lastHomeUnloadAt: 25593 };
+    Memory.data.remoteMining = { E13S16: mine };
+    const crew = [
+      ["worker-24228", 33, 21, 0],
+      ["worker-24519", 9, 21, 1],
+      ["worker-24656", 35, 21, 2],
+      ["worker-25189", 34, 20, 3],
+    ] as const;
+    for (const [name, x, y, slot] of crew) {
+      Game.creeps[name] = createCreep(name, room.name, x, y, room.name + ":worker:" + slot);
+    }
+    const actor = Game.creeps["worker-24519"];
+    const wall = objects["42dc09296f1272b"] as StructureRampart;
+    const repair = publishTask(createTask("repair:" + wall.id, room.name, wall.id, {
+      type: "repair", repairMode: "normal", priority: 320, repairTargetHits: 126301, maxAssignees: 1,
+      assignedCreeps: [actor.name],
+    }));
+    const upgrade = publishTask(createTask("upgrade:" + room.controller!.id, room.name, room.controller!.id, {
+      type: "upgrade", priority: 300, maxAssignees: 4, assignedCreeps: ["worker-24228", "worker-25189", "worker-24656"],
+    }));
+    for (const task of [repair, upgrade]) {
+      for (const name of task.assignedCreeps) ensureCreepAssignmentState(name).taskId = task.id;
+    }
+    expect(assignWorkerTask(actor)?.id).toBe(repair.id);
+    refreshWorkerTasks();
+    expect(assignWorkerTask(actor)?.id).toBe(upgrade.id);
+    expect(getDesiredWorkerCount(room)).toBe(4);
+
+    const nextChoice = () => {
+      releaseWorkerTask(actor);
+      Game.time += 3;
+      refreshWorkerTasks();
+      return assignWorkerTask(actor)?.type;
+    };
+    Object.assign(mine, { lastHomeUnloadAt: Game.time - CREEP_LIFE_TIME - 1 });
+    expect(nextChoice()).toBe("repair");
+    Object.assign(mine, { lastHomeUnloadAt: Game.time, status: "suspended" });
+    expect(nextChoice()).toBe("repair");
+    Object.assign(mine, { status: "active" });
+    Object.assign(mine, { lastDefenseThreatAt: Game.time });
+    expect(nextChoice()).toBe("repair");
+    Object.assign(mine, { lastDefenseThreatAt: undefined });
+    tower.store.energy = 0;
+    expect(nextChoice()).toBe("repair");
+    tower.store.energy = 790;
+    Object.assign(wall, { hits: 49_000 });
+    expect(nextChoice()).toBe("repair");
+    (isDefenseMode as jest.Mock).mockReturnValue(true);
+    Object.assign(wall, { hits: 103_101 });
+    expect(nextChoice()).toBe("repair");
+    (isDefenseMode as jest.Mock).mockReturnValue(false);
+    expect(nextChoice()).toBe("upgrade");
+    deferUnreachableWorkerTask(actor, upgrade);
+    expect(assignWorkerTask(actor)?.type).toBe("repair");
+  });
 
   it("honors refresh cadence and stable identity across reset while cleaning dead ownership", () => {
     resetRefreshScenario();
