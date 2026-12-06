@@ -1,0 +1,138 @@
+import { spawnProfiles } from "@/config/spawnProfiles";
+import { requestCombatObservation } from "@/runtime/powerBankObserver";
+import { retireCreep } from "@/runtime/retirement";
+import { getCreepConfigService, getMemoryService } from "@/runtime/runtimeServices";
+import { WAR_CLEAR_DEBOUNCE_TICKS } from "./constants";
+import { removeQueuedConfigByName, transitionWarTaskTerminal } from "./production";
+import { getLiveCreepsByConfig, getTaskConfigNames, isPatrolTask, type WarTask } from "./store";
+
+type Order = NonNullable<ScreepsMemoryConfig["warGarrisons"]>[string];
+type State = NonNullable<ScreepsMemoryRuntime["warGarrisons"]>[string];
+
+function configName(home: string, target: string): string {
+  return `${home}:warGuard:${target}:0`;
+}
+
+function recall(state: State, target: string): void {
+  const name = configName(state.sourceRoom, target);
+  removeQueuedConfigByName(name);
+  for (const creep of getLiveCreepsByConfig(name)) {
+    retireCreep(creep, { owner: "war", mode: "recycle", roomName: state.sourceRoom });
+  }
+  getCreepConfigService().remove(name);
+}
+
+function matches(state: State, order: Order): boolean {
+  return state.sourceRoom === order.sourceRoom && state.enemyUsername === order.enemyUsername &&
+    state.warSourceRoom === order.warSourceRoom && state.warCreatedAt === order.warCreatedAt;
+}
+
+// 残墙、空 rampart 和民用重建者交给驻军。功能建筑或武装尚在时不撤主力。
+function cleared(room: Room, structures: Structure[]): boolean {
+  return !room.controller?.safeMode && !structures.some(s => s.structureType !== STRUCTURE_CONTROLLER &&
+    s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) &&
+    !room.find(FIND_HOSTILE_CREEPS).some(c => c.getActiveBodyparts(ATTACK) ||
+      c.getActiveBodyparts(RANGED_ATTACK) || c.getActiveBodyparts(HEAL)) &&
+    room.find(FIND_HOSTILE_POWER_CREEPS).length === 0;
+}
+
+function closeCampaign(task: WarTask, failed: boolean): void {
+  if (task.status === "done" || task.status === "failed") return;
+  for (const name of getTaskConfigNames(task)) {
+    for (const creep of getLiveCreepsByConfig(name)) {
+      if (!creep.spawning) retireCreep(creep, { owner: "war", mode: "recycle", roomName: task.sourceRoom });
+    }
+  }
+  if (failed) transitionWarTaskTerminal(task, "failed", "garrison_target_changed");
+  else transitionWarTaskTerminal(task, "done", null);
+}
+
+function update(target: string, state: State, task?: WarTask): void {
+  const home = Game.rooms[state.sourceRoom];
+  const room = Game.rooms[target];
+  const bound = task && task.targetRoom === target && task.sourceRoom === state.warSourceRoom &&
+    task.createdAt === state.warCreatedAt && task.reason === "manual" && !isPatrolTask(task);
+  const active = state.activatedAt !== undefined;
+  if (state.blocker === "target_changed") return;
+  if (!active && (!bound || task.status === "failed")) {
+    delete state.clearSince;
+    state.blocker = task?.status === "failed" ? "clear_failed" : "campaign_mismatch";
+    return;
+  }
+  if (!home?.controller?.my || !Object.values(Game.map.describeExits(state.sourceRoom) || {}).includes(target)) {
+    if (active && state.blocker !== "source_not_owned") recall(state, target);
+    delete state.clearSince;
+    state.blocker = "source_not_owned";
+    return;
+  }
+  if (!room) {
+    delete state.clearSince;
+    requestCombatObservation(target);
+    if (!active || state.lastSeenAt === undefined || Game.time - state.lastSeenAt > WAR_CLEAR_DEBOUNCE_TICKS) {
+      state.blocker = "awaiting_vision";
+      if (active) {
+        const name = configName(state.sourceRoom, target);
+        removeQueuedConfigByName(name);
+        getCreepConfigService().detachSpawn(name);
+      }
+    }
+    return;
+  }
+  if (state.lastSeenAt !== Game.time - 1 && state.lastSeenAt !== Game.time) delete state.clearSince;
+  state.lastSeenAt = Game.time;
+  const controller = room.controller;
+  const owner = controller?.owner?.username ?? controller?.reservation?.username;
+  if (!controller || controller.my || (owner && owner !== state.enemyUsername)) {
+    if (active) recall(state, target);
+    else if (bound) closeCampaign(task, true);
+    delete state.clearSince;
+    delete state.activatedAt;
+    state.blocker = "target_changed";
+    return;
+  }
+  const structures = room.find(FIND_HOSTILE_STRUCTURES);
+  if (!active) {
+    if (!task) return;
+    if (!cleared(room, structures)) {
+      delete state.clearSince;
+      state.blocker = "clearing";
+      return;
+    }
+    state.clearSince ??= Game.time;
+    if (Game.time - state.clearSince + 1 < WAR_CLEAR_DEBOUNCE_TICKS) {
+      state.blocker = "confirming";
+      return;
+    }
+    closeCampaign(task, false);
+    state.activatedAt = Game.time;
+  }
+  if (structures.some(s => s.structureType === STRUCTURE_TOWER)) {
+    if (state.blocker !== "tower_rebuilt") recall(state, target);
+    state.blocker = "tower_rebuilt";
+    return;
+  }
+  delete state.blocker;
+  getCreepConfigService().set(configName(state.sourceRoom, target), {
+    role: "warGuard", roomName: state.sourceRoom, args: [target, state.sourceRoom, state.enemyUsername],
+    body: spawnProfiles.warGuard(home),
+  });
+}
+
+export function runWarGarrisons(store: Record<string, WarTask>): void {
+  const orders = Memory.cfg?.warGarrisons;
+  if (!orders && !Memory.runtime?.warGarrisons) return;
+  const states = getMemoryService().ensureRuntime().warGarrisons ??= {};
+  for (const [target, state] of Object.entries(states)) {
+    const next = orders?.[target];
+    if (next && matches(state, next)) continue;
+    if (state.activatedAt !== undefined) recall(state, target);
+    delete states[target];
+  }
+  for (const [target, order] of Object.entries(orders ?? {})) {
+    if (!/^[WE]\d+[NS]\d+$/.test(target) || !order?.enemyUsername ||
+        !Number.isSafeInteger(order.warCreatedAt) || order.warCreatedAt > Game.time) continue;
+    const state = states[target] ??= { sourceRoom: order.sourceRoom, enemyUsername: order.enemyUsername,
+      warSourceRoom: order.warSourceRoom, warCreatedAt: order.warCreatedAt };
+    update(target, state, store[target]);
+  }
+}

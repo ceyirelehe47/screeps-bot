@@ -15,6 +15,7 @@ export const ROLE_CATALOG = Object.freeze({
   meleeAttacker: "active",
   healer: "active",
   homeDefender: "active",
+  warGuard: "active",
   crossShardClaimer: "active",
   crossShardColonizerHarvester: "active",
   crossShardColonizerWorker: "active",

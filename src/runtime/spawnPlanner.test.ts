@@ -664,3 +664,30 @@ it("RESERVE 下调度已投入战争搭档，不启动同源新战争", () => {
   expect(spawn.memory.spawnList).toContain(green);
   expect(spawn.memory.spawnList).not.toContain(fresh);
 });
+
+describe("邻房驻军轮换", () => {
+  it("遵守储备和防御限制，只有旧兵临近寿终才排一个替班", () => {
+    resetScenarioWorld();
+    const room = createRoom("E3N54", 7);
+    room.energyCapacityAvailable = room.energyAvailable = 5600;
+    const spawn = createSpawn(room, "guard-home");
+    Game.rooms[room.name] = room; Game.spawns[spawn.name] = spawn; addLiveCarrier(room);
+    const key = "E3N54:warGuard:E2N54:0";
+    Memory.data = { creepConfigs: { [key]: { role: "warGuard", roomName: room.name, args: ["E2N54", room.name, "TooAngel"],
+      body: [...Array(8).fill(RANGED_ATTACK), ...Array(10).fill(MOVE), HEAL, HEAL] } } };
+    const guard = { name: "guard", room, memory: { role: "warGuard", configName: key }, ticksToLive: 161 } as unknown as Creep;
+    Game.creeps.guard = guard;
+    const schedule = () => { Game.time++; resetRuntimeServices(); scheduleSpawnTasks(); };
+    schedule(); expect(spawn.memory.spawnList).not.toContain(key);
+    guard.ticksToLive = 160;
+    Game.flags = { RESERVE_E3N54: { name: "RESERVE_E3N54", pos: { roomName: room.name } } as Flag };
+    schedule(); expect(spawn.memory.spawnList).not.toContain(key);
+    Game.flags = {}; (isDefenseMode as jest.Mock).mockReturnValue(true);
+    schedule(); expect(spawn.memory.spawnList).not.toContain(key);
+    (isDefenseMode as jest.Mock).mockReturnValue(false);
+    schedule(); schedule(); expect(spawn.memory.spawnList.filter(x => x === key)).toHaveLength(1);
+    expect(consumeSpawnRequest(spawn, key)).toBe(true);
+    Game.creeps.next = { ...guard, name: "next", ticksToLive: 1490 } as Creep;
+    schedule(); expect(spawn.memory.spawnList).not.toContain(key);
+  });
+});

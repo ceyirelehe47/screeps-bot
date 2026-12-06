@@ -34,6 +34,17 @@ declare global {
       updatedAt: number;
       completedAt?: number;
     }>;
+    /** 独立于短期战争记录，终态回收后仍保留接管凭证。 */
+    warGarrisons?: Record<string, {
+      sourceRoom: string;
+      enemyUsername: string;
+      warSourceRoom: string;
+      warCreatedAt: number;
+      lastSeenAt?: number;
+      clearSince?: number;
+      activatedAt?: number;
+      blocker?: string;
+    }>;
     warRebuildWatch?: Record<string, {
       clearedRooms: string[];
       armedAt?: number;

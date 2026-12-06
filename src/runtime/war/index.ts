@@ -1,4 +1,5 @@
 import { withWarSpawnIndex } from "./spawnIndex";
+import { runWarGarrisons } from "./garrison";
 import { admitWarTasks } from "./admission";
 import { getSquadPolicy } from "./squadPolicy/index";
 import { measureSampledCpuPhase } from "@/runtime/cpuPhaseProfiler";
@@ -26,6 +27,7 @@ function runWarTick(): void {
       releaseWarTaskAssets(task);
     }
   }
+  runWarGarrisons(store);
   admitWarTasks(store);
 
   measureSampledCpuPhase("war.rebuild", () => runWarRebuildWatches(store));

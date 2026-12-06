@@ -25,6 +25,7 @@ const EXPECTED_ROLE_STATUSES = {
   meleeAttacker: "active",
   healer: "active",
   homeDefender: "active",
+  warGuard: "active",
   crossShardClaimer: "active",
   crossShardColonizerHarvester: "active",
   crossShardColonizerWorker: "active",

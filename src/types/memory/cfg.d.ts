@@ -7,6 +7,13 @@ declare global {
     /** 新市场首发仅开启 dryRun；live 执行器尚未接入。 */
     market?: CompactMarketConfig;
     depositHarvest?: Partial<DepositHarvestConfig>;
+    /** 按目标房绑定一次手动清剿，完成后由相邻母房维持普通驻军。 */
+    warGarrisons?: Record<string, {
+      sourceRoom: string;
+      enemyUsername: string;
+      warSourceRoom: string;
+      warCreatedAt: number;
+    }>;
     /** 清剿全部完成后，由共用Observer周期复查指定对手的重建。 */
     warRebuildWatch?: Record<string, {
       sourceRoom: string;

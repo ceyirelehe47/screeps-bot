@@ -1,0 +1,119 @@
+jest.mock("@/runtime/powerBankObserver", () => ({
+  ...jest.requireActual("@/runtime/powerBankObserver"), requestCombatObservation: jest.fn(() => true),
+}));
+import { requestCombatObservation } from "@/runtime/powerBankObserver";
+import { runWarGarrisons } from "./garrison";
+import { runWarControl, configureWarRebuildWatch } from "@/runtime/warControl";
+import { runWarRebuildWatches } from "./rebuildWatch";
+import { type WarTask } from "./store";
+import { MockPos } from "@mock/powerBank";
+
+const home = "E3N54", target = "E2N54", other = "E3N53", enemy = "TooAngel";
+const order = { sourceRoom: home, enemyUsername: enemy, warSourceRoom: "E4N58", warCreatedAt: 100 };
+const key = `${home}:warGuard:${target}:0`;
+const reset = () => { delete (global as typeof global & { __runtimeServices?: unknown }).__runtimeServices; };
+function station(name: string, structures: Structure[] = [], units: Creep[] = []): Room {
+  return { name, controller: { level: 8, owner: { username: enemy }, my: false },
+    find: (kind: FindConstant) => kind === FIND_HOSTILE_STRUCTURES || kind === FIND_STRUCTURES ? structures :
+      kind === FIND_HOSTILE_CREEPS ? units : [] } as unknown as Room;
+}
+function task(name: string): WarTask {
+  return { targetRoom: name, sourceRoom: order.warSourceRoom, status: "clearing", reason: "manual",
+    createdAt: 100, updatedAt: 100, attempts: 1, squad: "t3Duo", boostTier: "t3" };
+}
+function step(ticks = 1) {
+  for (let i = 0; i < ticks; i++) { Game.time++; reset(); runWarGarrisons(Memory.data!.war!); }
+}
+const structure = (structureType: StructureConstant) => ({ structureType, owner: { username: enemy } }) as unknown as Structure;
+const initialMap = Game.map;
+beforeEach(() => {
+  reset(); jest.clearAllMocks(); Game.time = 100;
+  Memory.cfg = { warGarrisons: { [target]: { ...order } } };
+  Memory.data = { war: { [target]: task(target) }, creepConfigs: {} };
+  Memory.runtime = {}; Memory.creeps = {}; Memory.analytics = {};
+  Game.map = { ...initialMap, describeExits: () => ({ [LEFT]: target, [BOTTOM]: other }) } as GameMap;
+  Game.flags = {}; Game.creeps = {}; Game.spawns = {};
+  const source = { name: home, controller: { my: true, level: 7, owner: { username: "me" } }, energyCapacityAvailable: 5600, find: () => [] } as unknown as Room;
+  Game.rooms = { [home]: source, [order.warSourceRoom]: { ...source, name: order.warSourceRoom } as Room, [target]: station(target) };
+});
+afterEach(() => { Game.map = initialMap; reset(); });
+
+it("两房独立接管，撤销强化队与控制器队列，任务回收后保留驻军并拦住重复巡逻", () => {
+  Memory.cfg!.warGarrisons![other] = { ...order };
+  Memory.data!.war![other] = task(other);
+  Game.rooms[other] = station(other, [structure(STRUCTURE_TOWER)]);
+  Game.rooms[target] = station(target, [structure(STRUCTURE_RAMPART)]);
+  const old = `${order.warSourceRoom}:war:${target}:meleeAttacker:0`;
+  const actor = { name: "old", pos: new MockPos(10, 10, target), room: Game.rooms[target], memory: { configName: old, role: "meleeAttacker" } } as unknown as Creep;
+  Game.creeps.old = actor; Memory.creeps.old = actor.memory;
+  Memory.data!.creepConfigs![old] = { roomName: order.warSourceRoom, role: "meleeAttacker", args: [target] };
+  const sp = Game.spawns.test = { name: "test", room: Game.rooms[order.warSourceRoom], memory: { spawnList: [old, "unrelated"] } } as unknown as StructureSpawn;
+  step(19);
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  step();
+  expect(Memory.data!.war![target].status).toBe("done");
+  expect(sp.memory.spawnList).toEqual(["unrelated"]);
+  expect(actor.memory._recycleToRoom).toBe(order.warSourceRoom);
+  expect(Memory.data!.war![other].status).toBe("clearing");
+  expect(Memory.data!.creepConfigs![key]).toMatchObject({ role: "warGuard", args: [target, home, enemy], roomName: home });
+  const body = Memory.data!.creepConfigs![key].body!;
+  expect(body.reduce((n, p) => n + BODYPART_COST[p], 0)).toBe(2200);
+  expect(body.filter(p => p === MOVE)).toHaveLength(10);
+  Memory.data!.war = {};
+  configureWarRebuildWatch(home, [target], enemy, 1, true);
+  const id = Object.keys(Memory.cfg!.warRebuildWatch!)[0];
+  Memory.runtime!.warRebuildWatch = { [id]: { armedAt: 105, clearedRooms: [target], targets: {} } };
+  step(); runWarRebuildWatches({});
+  expect(Memory.runtime!.warRebuildWatch![id].targets[target].blocker).toBe("garrison");
+  expect(Memory.data!.creepConfigs![key].roomName).toBe(home);
+  expect(Memory.data!.war).toEqual({});
+});
+
+it("视野缺口、跳帧、武装和功能建筑分别重置确认时间，民用重建者不阻止接管", () => {
+  step(19);
+  delete Game.rooms[target]; step();
+  expect(requestCombatObservation).toHaveBeenCalledWith(target);
+  Game.rooms[target] = station(target); step(19); Game.time += 2; step();
+  expect(Memory.runtime!.warGarrisons![target].clearSince).toBe(Game.time);
+  Game.rooms[target] = station(target, [structure(STRUCTURE_SPAWN)]); step();
+  expect(Memory.runtime!.warGarrisons![target].clearSince).toBeUndefined();
+  Game.rooms[target] = station(target, [], [{ getActiveBodyparts: (p: BodyPartConstant) => p === HEAL ? 1 : 0 } as Creep]);
+  step(21); expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  Game.rooms[target] = station(target, [], [{ getActiveBodyparts: () => 0 } as unknown as Creep]);
+  step(20); expect(Memory.data!.creepConfigs![key]).toBeDefined();
+});
+it("失败、重开、不同来源和手动撤单均不能借旧凭证接管", () => {
+  const tasks = Memory.data!.war!;
+  tasks[target].status = "failed"; step(21);
+  tasks[target] = { ...task(target), createdAt: 101 }; step(21);
+  tasks[target] = { ...task(target), sourceRoom: home }; step(21);
+  delete tasks[target]; step(21);
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  expect(Memory.runtime!.warGarrisons![target].activatedAt).toBeUndefined();
+});
+it("战争入口在共享与独立任务再次分配生产前完成交接", () => {
+  step(19); Game.time++; reset(); runWarControl();
+  expect(Memory.runtime!.warGarrisons![target].activatedAt).toBe(Game.time);
+  expect(Memory.data!.war![target].status).toBe("done");
+  expect(Object.keys(Memory.data!.creepConfigs!)).toEqual([key]);
+});
+it("驻军遇塔暂停，移除配置后清理出生队列与状态", () => {
+  step(20); Game.rooms[target] = station(target, [structure(STRUCTURE_TOWER)]); step();
+  expect(Memory.runtime!.warGarrisons![target].blocker).toBe("tower_rebuilt");
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  Game.rooms[target] = station(target); step();
+  expect(Memory.data!.creepConfigs![key]).toBeDefined();
+  const sp = Game.spawns.test = { name: "test", room: Game.rooms[home], memory: { spawnList: [key, "other"] } } as unknown as StructureSpawn;
+  delete Memory.cfg!.warGarrisons; step();
+  expect(sp.memory.spawnList).toEqual(["other"]);
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  expect(Memory.runtime!.warGarrisons![target]).toBeUndefined();
+});
+it("第三方换主立即退役，失去原目标身份后不自动重开", () => {
+  step(20);
+  Game.rooms[target].controller!.owner = { username: "new" }; step();
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  Game.rooms[target] = station(target); step(21);
+  expect(Memory.runtime!.warGarrisons![target].blocker).toBe("target_changed");
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+});

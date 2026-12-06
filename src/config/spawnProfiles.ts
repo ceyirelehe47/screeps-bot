@@ -292,6 +292,7 @@ export const spawnProfiles: Record<RoleName, SpawnBodyGenerator> = {
   meleeAttacker: meleeAttackBody,
   healer: healerBody,
   homeDefender: homeDefenderBody,
+  warGuard: () => [...Array(8).fill(RANGED_ATTACK), ...Array(10).fill(MOVE), HEAL, HEAL],
   crossShardClaimer: () => [CLAIM, MOVE],
   crossShardColonizerHarvester: () => [...COLONIZER_HARVESTER_BODY],
   crossShardColonizerWorker: oneOneOneBody,

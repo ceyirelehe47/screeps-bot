@@ -10,6 +10,7 @@ import { crossShardClaimerRole } from "@/roles/crossShardClaimer";
 import { harvesterRole } from "@/roles/harvester";
 import { healerRole } from "@/roles/healer";
 import { upgraderRole } from "@/roles/upgrader";
+import { warGuardRole } from "@/roles/warGuard";
 import { homeDefenderRole } from "@/roles/homeDefender";
 import { meleeAttackerRole } from "@/roles/meleeAttacker";
 import { minerRole } from "@/roles/miner";
@@ -44,6 +45,7 @@ export const roleRegistry: Record<RoleName, RoleFactory> = {
   crossShardColonizerHarvester: crossShardColonizerHarvesterRole,
   crossShardColonizerWorker: crossShardColonizerWorkerRole,
   homeDefender: homeDefenderRole,
+  warGuard: warGuardRole,
   meleeAttacker: meleeAttackerRole,
   healer: healerRole,
   crossShardClaimer: crossShardClaimerRole,

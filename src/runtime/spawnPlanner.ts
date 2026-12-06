@@ -566,6 +566,13 @@ function shouldQueueConfig(
     return shouldPreSpawnUpgrader(estimateSpawn, configName, context);
   }
 
+  if (config.role === "warGuard") {
+    // 邻房轮换提前一段行军时间。新老兵交接时同一岗位最多两人。
+    const guards = getConfigCreeps(configName, context);
+    return guards.length === 0 || (guards.length === 1 && !guards[0].spawning &&
+      (guards[0].ticksToLive ?? Infinity) <= (config.body?.length ?? 20) * CREEP_SPAWN_TIME + 100);
+  }
+
   if (config.role === "remoteMiningReserver") {
     return shouldPreSpawnReserver(estimateSpawn, configName, context);
   }

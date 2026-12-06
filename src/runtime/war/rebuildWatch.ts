@@ -31,6 +31,13 @@ export function runWarRebuildWatches(store: Record<string, WarTask>): void {
     for (const name of targets) {
       const target = state.targets[name] ??= {};
       const task = store[name];
+      const guard = runtime.warGarrisons?.[name];
+      if (guard?.activatedAt !== undefined && guard.enemyUsername === config.enemyUsername &&
+          guard.blocker !== "tower_rebuilt" && guard.blocker !== "source_not_owned") {
+        target.blocker = "garrison";
+        delete target.pendingObservationAt;
+        continue;
+      }
       if (!Game.rooms[config.sourceRoom]?.controller?.my) { target.blocker = "source_not_owned"; continue; }
       if (Game.rooms[name]?.controller?.my) { target.blocker = "target_owned"; continue; }
       if (task && task.status !== "done" && task.status !== "failed" && task.combatClearedAt === undefined) { target.blocker = "clear_active"; delete target.pendingObservationAt; continue; }
