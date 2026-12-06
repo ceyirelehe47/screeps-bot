@@ -98,7 +98,8 @@ function moveWithWarAttackerFormation(creep: Creep, targetRoom: string, encodedR
   const attacker = findPairedWarAttacker(creep);
   if (!attacker) return true;
 
-  healAttacker(creep, attacker);
+  // T3 战术门已按绝对缺血量选择治疗对象，避免后续按血量比例覆盖同 tick 意图。
+  if (!towerDrain || !creep.memory._warTowerDrain?.strictT3) healAttacker(creep, attacker);
   if (runWarMarch(attacker, creep, targetRoom, encodedRouteRooms)) return true;
   if (!towerDrain && coordinateCounterstrike(creep, attacker)) return true;
   if (!towerDrain && shouldWarHealerHoldForCounterstrike(attacker, creep, targetRoom)) return true;

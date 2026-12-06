@@ -308,7 +308,7 @@ function searchCombatApproach(creep: Creep, target: Creep | Structure, towerDrai
   for (const other of [...creep.room.find(FIND_MY_CREEPS), ...hostileCreeps]) if (other.name !== creep.name) {
     breachMatrix.set(other.pos.x, other.pos.y, Math.max(breachMatrix.get(other.pos.x, other.pos.y), 0xfe));
   }
-  if (!towerDrain) blockRoomExits(breachMatrix);
+  if (!towerDrain || creep.memory._warTowerDrain?.strictT3) blockRoomExits(breachMatrix);
   const result = search(breachMatrix);
   if (!result.incomplete) for (const step of result.path) {
     const breach = breachByPosition.get(`${step.x}:${step.y}`);

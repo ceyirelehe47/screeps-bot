@@ -4,6 +4,7 @@ jest.mock("@/runtime/cpuPhaseProfiler", () => ({
   ...jest.requireActual("@/runtime/cpuPhaseProfiler"), measureCreepIntent: (fn: () => unknown) => fn(), measureCreepDecision: (fn: () => unknown) => fn() }));
 jest.mock("@/movement/traffic", () => ({ ...jest.requireActual("@/movement/traffic"), moveOffExit: jest.fn(() => OK) }));
 
+import { towerDrainSustain } from "@/roles/towerDrainSustain";
 import { constrainTowerDrainBreachPath, runTowerDrainPair, towerDrainPairRange, towerDrainMovementPolicy, type TowerDrainPairState } from "@/roles/towerDrainPair";
 import { setupPathFinderGlobal } from "@mock/movement";
 import { meleeAttackerRole } from "@/roles/meleeAttacker";
@@ -136,13 +137,15 @@ describe("towerDrainDuo 公共战术门", () => {
     expect(attacker.memory._warTowerDrain?.blocker).not.toBe("partner_missing");
   });
 
-  it("T3必须耗尽塔能量才推进，即使当前塔伤低于强化治疗", () => {
+  it("T3能持续承伤时两人立即走进内圈，无需等最后一座塔清空", () => {
     const { attacker, healer } = t3Pair(false, [tower("last-shot", 10)]);
     meleeAttackerRole(TARGET, "", "", "", GREEN_CONFIG, "t3TowerDrainDuo").target(attacker);
     healerRole(TARGET, "", "", "", RED_CONFIG, "t3TowerDrainDuo").target(healer);
     expect(attacker.attack).not.toHaveBeenCalled();
     expect(moveToTarget).not.toHaveBeenCalled();
-    expect(attacker.memory._warTowerDrain).toMatchObject({ phase: "draining", strictT3: true, healingPower: 960 });
+    expect(attacker.memory._warTowerDrain).toMatchObject({ phase: "breaching", strictT3: true, healingPower: 960 });
+    expect(attacker.move).toHaveBeenCalledWith(RIGHT);
+    expect(healer.move).toHaveBeenCalledWith(RIGHT);
     expect(healer.heal).toHaveBeenCalledWith(attacker);
   });
 
@@ -155,17 +158,73 @@ describe("towerDrainDuo 公共战术门", () => {
     expect(healer.move).toHaveBeenCalledWith(RIGHT);
   });
 
-  it("TOUGH一节打穿时即使仍有98%总血量也停止贴身攻击并撤退治疗", () => {
-    const { attacker, healer } = t3Pair(false, []);
-    attacker.body[0].hits = 0; attacker.hits = 4900;
+  it.each([true, false])("六塔持续集火，TOUGH 局部受损时保持在房内并治疗，绿先行=%s", greenFirst => {
+    const towers = Array.from({ length: 6 }, (_, i) => tower("far-" + i, 1000, 28, 15 + i));
+    const { attacker, healer } = t3Pair(false, towers);
+    const advance = deferredBorderFrame([attacker, healer]);
+    for (let tick = 0; tick < 8; tick++) {
+      for (const actor of greenFirst ? [healer, attacker] : [attacker, healer]) {
+        const used = runTowerDrainPair(actor, TARGET, actor === healer ? RED_CONFIG : GREEN_CONFIG, true);
+        expect(used).toBe(tick === 0);
+      }
+      expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
+      advance();
+      for (const member of [attacker, healer]) {
+        expect(member.room.name).toBe(TARGET);
+        expect(member.pos.x).toBe(1);
+      }
+      // 实服见到 216 掉血：两节已空，第三节部分受损。模拟后续每帧治疗与新受击。
+      healer.body[0].hits = healer.body[1].hits = 0;
+      healer.body[2].hits = 84;
+      healer.hits = 3584;
+    }
+    expect(healer.heal).toHaveBeenLastCalledWith(healer);
+  });
+
+  it("真实角色在有能量的塔下攻击相邻目标，按缺血量选治疗对象且不被二次覆盖", () => {
+    const near = tower("adjacent", 1000, 6, 25);
+    Object.assign(near, { hits: 3000, hitsMax: 3000 });
+    const { attacker, healer } = t3Pair(false, [near]);
     attacker.pos = new MockPos(5, 25, TARGET) as unknown as RoomPosition;
-    healer.pos = new MockPos(6, 25, TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(5, 26, TARGET) as unknown as RoomPosition;
+    attacker.body[0].hits = 0; attacker.body[1].hits = 80; attacker.hits = 4880;
+    healer.body[0].hits = 0; healer.hits = 3700;
     meleeAttackerRole(TARGET, "", "", "", GREEN_CONFIG, "t3TowerDrainDuo").target(attacker);
     healerRole(TARGET, "", "", "", RED_CONFIG, "t3TowerDrainDuo").target(healer);
-    expect(attacker.attack).not.toHaveBeenCalled();
+    expect(attacker.attack).toHaveBeenCalledWith(near);
+    expect(healer.heal).toHaveBeenLastCalledWith(attacker);
+    expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
+  });
+
+  it("不能把治疗额度分别用在两人身上，缺少前置装甲、脱队或超过持续预算均拒绝", () => {
+    const { attacker, healer } = t3Pair();
+    expect(towerDrainSustain(attacker, healer, 960).sustainable(1050)).toBe(true);
+    expect(towerDrainSustain(attacker, healer, 200).sustainable(900)).toBe(false);
+    expect(towerDrainSustain(attacker, healer, 960).sustainable(2700)).toBe(false);
+    expect(towerDrainSustain(attacker, healer, 960).exitSafe(900, 20, false, 1000)).toBe(false);
+    expect(towerDrainSustain(attacker, healer, 960).exitSafe(900, 20, true, 1000)).toBe(true);
+    healer.pos = new MockPos(0, 27, TARGET) as unknown as RoomPosition;
+    expect(towerDrainSustain(attacker, healer, 960).sustainable(390)).toBe(false);
+    healer.pos = new MockPos(0, 26, TARGET) as unknown as RoomPosition;
+    delete attacker.body[0].boost;
+    expect(towerDrainSustain(attacker, healer, 960).sustainable(390)).toBe(false);
+  });
+
+  it("装甲余量不足时仍然撤回，移动矩阵禁止走入不能持续承伤的格子", () => {
+    const { attacker, healer } = t3Pair(false, Array.from({length: 6}, (_,i) => tower("t"+i, 1000, 26, 22+i)));
+    attacker.memory._warTowerDrain = { ...state("breaching"), strictT3: true };
+    const matrix = new PathFinder.CostMatrix();
+    constrainTowerDrainBreachPath(attacker, TARGET, matrix);
+    expect(matrix.get(1, 25)).not.toBe(255);
+    expect(matrix.get(0, 25)).toBe(255);
+    expect(matrix.get(23, 25)).toBe(255);
+    attacker.pos = new MockPos(1, 25, TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(1, 26, TARGET) as unknown as RoomPosition;
+    for (const part of attacker.body.slice(0, 8)) part.hits = 0;
+    attacker.hits -= 800;
+    expect(runTowerDrainPair(attacker, TARGET, GREEN_CONFIG, true)).toBe(true);
     expect(attacker.memory._warTowerDrain).toMatchObject({ phase: "retreating", blocker: "tough_broken" });
     expect(attacker.move).toHaveBeenCalled();
-    expect(healer.heal).toHaveBeenCalledWith(attacker);
   });
 
   it("两名UH2O近战下一步可贴身时，装甲完整也提前撤退", () => {
