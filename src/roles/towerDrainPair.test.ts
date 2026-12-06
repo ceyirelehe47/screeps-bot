@@ -183,7 +183,11 @@ describe("towerDrainDuo 公共战术门", () => {
 
   it("六塔补满后内侧合计约 1230 原始伤害，治疗可覆盖最坏的集中穿透", () => {
     const towers = [12, 17, 19, 19, 19, 20].map((x, i) => tower("refill-" + i, 1000, x, i === 0 ? 3 : 25 + i));
-    const { attacker, healer } = t3Pair(false, towers);
+    // 复现入口内侧只有一格宽的通道；墙后的格子不是治疗者可能的落点。
+    const walls = Array.from({ length: 8 }, (_, i) => ({
+      id: "barrier-" + i, structureType: STRUCTURE_WALL, pos: new MockPos(2, 22 + i, TARGET),
+    } as unknown as StructureWall));
+    const { attacker, healer } = t3Pair(false, [...towers, ...walls]);
     const sustain = towerDrainSustain(attacker, healer, 960);
     expect(sustain.sustainable(1230)).toBe(true);
     expect(sustain.sustainable(1350)).toBe(false);
