@@ -279,6 +279,95 @@ describe("towerDrainDuo 公共战术门", () => {
     expect(attacker.move).toHaveBeenCalled();
   });
 
+  function meleeGuard(x: number, y: number): Creep {
+    const guard = carrier(x, y);
+    guard.fatigue = 0;
+    guard.body = [ATTACK, MOVE].flatMap(type =>
+      Array.from({ length: 25 }, () => ({ type, hits: 100 } as BodyPartDefinition)));
+    return guard;
+  }
+
+  it.each([true, false])("同一个近战威胁两格只算一次，T3 近身治疗下持续留在房内，绿先行=%s", greenFirst => {
+    const guard = meleeGuard(1, 27);
+    const { attacker, healer } = t3Pair(false, [tower("far", 1000, 14, 24)], [guard]);
+    const advance = deferredBorderFrame([attacker, healer]);
+    for (let tick = 0; tick < 9; tick++) {
+      if (tick) {
+        // 实服一轮 360 塔伤和一次 750 近攻，两人分别损失 63 和 270。
+        attacker.hits = 4937;
+        attacker.body[0].hits = 37;
+        healer.hits = 3530;
+        healer.body[0].hits = healer.body[1].hits = 0;
+        healer.body[2].hits = 30;
+      }
+      for (const actor of greenFirst ? [healer, attacker] : [attacker, healer]) {
+        expect(runTowerDrainPair(actor, TARGET, actor === healer ? RED_CONFIG : GREEN_CONFIG, true)).toBe(tick === 0);
+      }
+      advance();
+      expect([attacker.pos.x, healer.pos.x]).toEqual([1, 1]);
+      expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
+    }
+    expect(healer.heal).toHaveBeenLastCalledWith(healer);
+    const matrix = constrainTowerDrainBreachPath(attacker, TARGET, new PathFinder.CostMatrix());
+    expect(matrix.get(1, 25)).not.toBe(255);
+  });
+
+  it("两座塔约 630 原始伤害叠加一名近战时，只在可一步退回处按实际装甲逐轮复核", () => {
+    const guard = meleeGuard(1, 28);
+    const { attacker, healer } = t3Pair(false, [tower("a", 1000, 12, 25), tower("b", 1000, 19, 26)], [guard]);
+    attacker.pos = new MockPos(1, 25, TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(1, 26, TARGET) as unknown as RoomPosition;
+    attacker.hits = 4856;
+    attacker.body[0].hits = 0; attacker.body[1].hits = 56;
+    expect(runTowerDrainPair(attacker, TARGET, GREEN_CONFIG, true)).toBe(false);
+    expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
+    attacker.pos = new MockPos(2, 25, TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(2, 26, TARGET) as unknown as RoomPosition;
+    Game.time++;
+    expect(runTowerDrainPair(attacker, TARGET, GREEN_CONFIG, true)).toBe(true);
+    expect(attacker.memory._warTowerDrain).toMatchObject({ phase: "retreating", blocker: "hostile_pressure" });
+  });
+
+  it("两名近战分别计入，近距离远程范围伤害也不能只计一次", () => {
+    for (const ranged of [false, true]) {
+      const second = meleeGuard(2, 26);
+      if (ranged) second.body = Array.from({ length: 40 }, () => ({type: RANGED_ATTACK, hits: 100}));
+      const { attacker, healer } = t3Pair(false, [tower("far", 1000, 14, 24)], [meleeGuard(1, 27), second]);
+      attacker.pos = new MockPos(1, 25, TARGET) as unknown as RoomPosition;
+      healer.pos = new MockPos(1, 26, TARGET) as unknown as RoomPosition;
+      expect(runTowerDrainPair(attacker, TARGET, GREEN_CONFIG, true)).toBe(true);
+      expect(attacker.memory._warTowerDrain?.blocker).toBe("hostile_pressure");
+      Game.time++;
+    }
+  });
+
+  it("边界安全但向内一步不安全时留在源房，危险解除后连续三帧都安全才跨房", () => {
+    const guards = [meleeGuard(3, 25), meleeGuard(3, 26)];
+    const { attacker, healer } = t3Pair(true, [tower("far", 1000, 14, 24)], guards);
+    const advance = deferredBorderFrame([attacker, healer]);
+    for (let tick = 0; tick < 7; tick++) {
+      for (let i = 0; i < 2; i++) guards[i].pos = new MockPos(tick === 0 || tick === 3 ? 3 : 12, 25 + i, TARGET) as unknown as RoomPosition;
+      for (const actor of [attacker, healer]) runTowerDrainPair(actor, TARGET, actor === healer ? RED_CONFIG : GREEN_CONFIG, true);
+      if (tick === 0 || tick === 3) expect(attacker.memory._warTowerDrain?.blocker).toBe("exit_inward_blocked");
+      advance();
+      for (const actor of [attacker, healer]) expect(actor.room.name).toBe(tick < 6 ? RETREAT : TARGET);
+    }
+  });
+
+  it("近身承伤预算不足、断联或退路余血不足都不能强行驻留", () => {
+    const { attacker, healer } = t3Pair();
+    const budget = towerDrainSustain(attacker, healer, 960);
+    expect(budget.canHoldExit(1381, 1000)).toBe(true);
+    expect(budget.canHoldExit(1381, 3000)).toBe(false);
+    expect(budget.canHoldExit(1860, 1000)).toBe(false);
+    expect(towerDrainSustain(attacker, healer, 300).canHoldExit(1381, 1000)).toBe(false);
+    attacker.hits -= 600;
+    expect(towerDrainSustain(attacker, healer, 960).canHoldExit(1381, 1000)).toBe(false);
+    attacker.hits = attacker.hitsMax;
+    healer.pos = new MockPos(0, 29, TARGET) as unknown as RoomPosition;
+    expect(towerDrainSustain(attacker, healer, 960).canHoldExit(1381, 1000)).toBe(false);
+  });
+
   it("两名UH2O近战下一步可贴身时，装甲完整也提前撤退", () => {
     const defenders = [carrier(6, 25), carrier(6, 26)];
     for (const defender of defenders) {

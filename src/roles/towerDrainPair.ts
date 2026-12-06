@@ -35,6 +35,8 @@ export interface TowerDrainPairState {
   strictT3?: true;
   reselectRequested?: true;
   entrySelectedAt?: number;
+  /** 危险撤回后在源房内侧连续确认安全，两个角色共用同一时间戳。 */
+  entrySafeSince?: number;
 }
 
 const MOVE_OPTIONS = { profile: "formation", plainCost: 2, swampCost: 8, reusePath: 3, maxRooms: 1, ignoreCreeps: false, avoidExitTiles: false } as const;
@@ -108,7 +110,7 @@ function outsideTile(tile: { x: number; y: number }, direction: DirectionConstan
 }
 
 /** 每次门控读取新鲜守军快照，矩阵逐格复用已折算的部件火力。 */
-function hostileDamageModel(room: Room): (tile: { x: number; y: number }) => number {
+function hostileDamageModel(room: Room) {
   const threats = room.find(FIND_HOSTILE_CREEPS).map(hostile => {
     const canStep = hostile.fatigue === 0 && hostile.body.some(part => part.type === MOVE && part.hits > 0);
     let melee = 0; let ranged = 0;
@@ -118,13 +120,21 @@ function hostileDamageModel(room: Room): (tile: { x: number; y: number }) => num
       if (part.type === ATTACK) melee += ATTACK_POWER * (boosts?.attack ?? 1);
       if (part.type === RANGED_ATTACK) ranged += RANGED_ATTACK_POWER * (boosts?.rangedAttack ?? 1);
     }
-    return { pos: hostile.pos, melee, ranged, canStep };
-  });
-  return tile => threats.reduce((sum, threat) => {
-    const distance = range(tile, threat.pos);
-    return sum + (distance <= (threat.canStep ? 2 : 1) ? threat.melee : 0)
-      + (distance <= (threat.canStep ? 4 : 3) ? threat.ranged : 0);
-  }, 0);
+    return { pos: hostile.pos, melee, ranged, step: canStep ? 1 : 0 };
+  }).filter(t => t.melee || t.ranged);
+  // 每名守军的近攻每轮只能打一个目标。远攻取单点和范围攻击中较高的总伤害。
+  const splash = (d: number) => d <= 1 ? 1 : d === 2 ? 0.4 : d === 3 ? 0.1 : 0;
+  return (tile: EntryTile, other?: EntryTile): number => {
+    let sum = 0;
+    for (const t of threats) {
+      const a = range(tile, t.pos) - t.step;
+      const b = other ? range(other, t.pos) - t.step : Infinity;
+      const nearest = Math.min(a, b);
+      if (nearest <= 1) sum += t.melee;
+      if (nearest <= 3) sum += Math.ceil(t.ranged * Math.max(1, splash(a) + splash(b)));
+    }
+    return sum;
+  };
 }
 
 function fullActiveBody(creep: Creep, type: BodyPartConstant): boolean {
@@ -275,7 +285,7 @@ export function constrainTowerDrainBreachPath(creep: Creep, roomName: string, ma
     const redSteps = redPaths.distances[at];
     if (redSteps === UNREACHABLE) { matrix.set(x, y, 0xff); continue; }
     const hostile = pressureAt(x, y);
-    let greenHostile = 0;
+    let guardPressure = hostile;
     let greenSteps = 0;
     const peak = threats.map((_, i) => redPaths.peaks[i][at]);
     let greenReachable = false;
@@ -286,13 +296,16 @@ export function constrainTowerDrainBreachPath(creep: Creep, roomName: string, ma
       const greenAt = gx * 50 + gy;
       if (greenPaths.distances[greenAt] === UNREACHABLE) continue;
       greenReachable = true;
-      if (pressure && greenAt !== at) greenHostile = Math.max(greenHostile, pressureAt(gx, gy));
+      if (hostileDamage && greenAt !== at) {
+        const green = pressureAt(gx, gy);
+        if (green) guardPressure = Math.max(guardPressure, hostile ? hostileDamage({ x, y }, { x: gx, y: gy }) : green);
+      }
       linked = linked && linkedExit(at, greenAt);
       greenSteps = Math.max(greenSteps, greenPaths.distances[greenAt]);
       for (let i = 0; i < threats.length; i++) peak[i] = Math.max(peak[i], greenPaths.peaks[i][greenAt]);
     }
     const incoming = threats.reduce((sum, threat, i) => sum + (threat.live || sustain ? peak[i] : 0), 0);
-    const combined = incoming + hostile + greenHostile;
+    const combined = incoming + guardPressure;
     const tooHot = sustain && combined > 0
       ? !sustain.sustainable(combined)
       : incoming > 0 && incoming >= heal;
@@ -580,14 +593,14 @@ function createPairExitEvaluator(attacker: Creep, healer: Creep, threats: TowerT
 }
 
 function pairExitSafe(attacker: Creep, healer: Creep, state: TowerDrainPairState,
-  sustain?: ReturnType<typeof towerDrainSustain>): boolean {
+  sustain?: ReturnType<typeof towerDrainSustain>, landing?: readonly [EntryTile, EntryTile]): boolean {
   const room = Game.rooms[state.targetRoom];
   if (!room || !state.attackerEntry || !state.healerEntry) return false;
   const threats = towerThreats(room).filter((threat) => Number.isFinite(threat.refillAt));
   const redPaths = exitPaths(room, state, state.attackerEntry, threats.map((threat) => threat.tower));
   const greenPaths = exitPaths(room, state, state.healerEntry, threats.map((threat) => threat.tower));
-  const redAt = (attacker.room.name === state.targetRoom ? attacker.pos : state.attackerEntry);
-  const greenAt = (healer.room.name === state.targetRoom ? healer.pos : state.healerEntry);
+  const redAt = landing?.[0] ?? (attacker.room.name === state.targetRoom ? attacker.pos : state.attackerEntry);
+  const greenAt = landing?.[1] ?? (healer.room.name === state.targetRoom ? healer.pos : state.healerEntry);
   const r = redAt.x * 50 + redAt.y; const g = greenAt.x * 50 + greenAt.y;
   return createPairExitEvaluator(attacker, healer, threats, sustain)(redPaths.distances[r], greenPaths.distances[g], threats.map((_, i) => Math.max(redPaths.peaks[i][r], greenPaths.peaks[i][g])), createLinkedExitProof(redPaths, greenPaths)(r, g));
 }
@@ -638,25 +651,40 @@ function advanceAlongExit(creep: Creep, state: TowerDrainPairState, entry: { x: 
   if (direction) moveAcross(creep, direction);
 }
 
-function leaveBreachExit(creep: Creep, attacker: Creep, healer: Creep, state: TowerDrainPairState): boolean {
-  const atEdge = (member: Creep): boolean => member.pos.x === 0 || member.pos.x === 49 || member.pos.y === 0 || member.pos.y === 49;
-  if (!atEdge(attacker) && !atEdge(healer)) return false;
+type PairPressure = (red: EntryTile, green: EntryTile) => { safe: boolean; guards: number };
+
+/** 入场预检和实际首步使用同一对确定的落点。通用寻路矩阵仍按多种可能的跟随位置保守估算。 */
+function inwardStep(attacker: Creep, healer: Creep, state: TowerDrainPairState, red: EntryTile, green: EntryTile,
+  pressure?: PairPressure, sustain?: ReturnType<typeof towerDrainSustain>): DirectionConstant | undefined {
   const inward = opposite(state.exitDirection!);
   const deltas: Record<number, [number, number]> = { 1: [0, -1], 2: [1, -1], 3: [1, 0], 4: [1, 1], 5: [0, 1], 6: [-1, 1], 7: [-1, 0], 8: [-1, -1] };
   const costs = new Map<number, number>();
   const matrix = { set: (x: number, y: number, value: number) => costs.set(x * 50 + y, value), get: (x: number, y: number) => costs.get(x * 50 + y) ?? 0 } as unknown as CostMatrix;
-  constrainTowerDrainBreachPath(attacker, state.targetRoom, matrix);
+  if (!pressure) constrainTowerDrainBreachPath(attacker, state.targetRoom, matrix);
   for (const direction of [inward, ((inward + 6) % 8 + 1) as DirectionConstant, (inward % 8 + 1) as DirectionConstant]) {
     const [dx, dy] = deltas[direction];
-    const destinations = [attacker, healer].map((member) => ({ x: member.pos.x + dx, y: member.pos.y + dy }));
-    if (!destinations.every((tile) => tile.x >= 1 && tile.x <= 48 && tile.y >= 1 && tile.y <= 48
+    const destinations: [EntryTile, EntryTile] = [{ x: red.x + dx, y: red.y + dy }, { x: green.x + dx, y: green.y + dy }];
+    if (!destinations.every(tile => tile.x >= 1 && tile.x <= 48 && tile.y >= 1 && tile.y <= 48
       && matrix.get(tile.x, tile.y) !== 0xff && walkable(state.targetRoom, tile, Game.rooms[state.targetRoom]))) continue;
-    // 两个role读取同一帧位置，首步一起离开边缘；绿追红旧0/49会被Engine自动送回邻房。
+    if (pressure && (!pressure(...destinations).safe || !pairExitSafe(attacker, healer, state, sustain, destinations))) continue;
+    return direction;
+  }
+  return undefined;
+}
+
+function leaveBreachExit(creep: Creep, attacker: Creep, healer: Creep, state: TowerDrainPairState,
+  pressure?: PairPressure, sustain?: ReturnType<typeof towerDrainSustain>): boolean {
+  const atEdge = (member: Creep): boolean => member.pos.x === 0 || member.pos.x === 49 || member.pos.y === 0 || member.pos.y === 49;
+  if (!atEdge(attacker) && !atEdge(healer)) return false;
+  const direction = inwardStep(attacker, healer, state, attacker.pos, healer.pos, pressure, sustain);
+  if (direction !== undefined) {
+    // 绿追红旧 0/49 会被引擎送回邻房，必须同步离开边界。
     moveAcross(creep, direction);
     state.blocker = undefined;
-    return true;
+  } else {
+    state.blocker = "exit_inward_blocked";
+    if (state.strictT3) state.entrySafeSince = 0;
   }
-  state.blocker = "exit_inward_blocked";
   return true;
 }
 
@@ -732,17 +760,26 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
   const hostileDamage = strictT3 && room ? hostileDamageModel(room) : undefined;
   const sustain = strictT3 ? towerDrainSustain(attacker, healer, healPower) : undefined;
   const potential = room ? refillableTowers(room) : [];
-  // 同一座塔在两格间取较高值，不能将一份治疗同时分给两人。
-  const towerPressure = strictT3 && bothInside ? potential.reduce((sum, tower) => sum +
-    Math.max(towerPowerAt(tower, attacker.pos), towerPowerAt(tower, healer.pos)), 0) : 0;
-  const defenders = bothInside && hostileDamage ? hostileDamage(attacker.pos) + hostileDamage(healer.pos) : 0;
-  const canSustain = !!sustain && bothInside && sustain.sustainable(towerPressure + defenders);
+  const pressure: PairPressure | undefined = sustain && hostileDamage ? (red, green) => {
+    const towers = potential.reduce((sum, tower) => sum + Math.max(towerPowerAt(tower, red), towerPowerAt(tower, green)), 0);
+    const guards = hostileDamage(red, green);
+    const combined = towers + guards;
+    const safe = !combined || sustain.sustainable(combined) || (guards > 0 &&
+      range(red, state.attackerEntry!) <= 1 && range(green, state.healerEntry!) <= 1 &&
+      sustain.sustainable(towers) && sustain.canHoldExit(combined, DAMAGE_RESERVE));
+    return { safe, guards };
+  } : undefined;
+  const here = bothInside ? pressure?.(attacker.pos, healer.pos) : undefined;
+  const canSustain = here?.safe === true;
+  const hostilePressure = !!here?.guards && !canSustain;
   const brokenArmor = strictT3 && !canSustain && (armorBroken(attacker) || armorBroken(healer));
-  const hostilePressure = defenders > 0 && !canSustain;
-  const unsafe = brokenArmor || hostilePressure || attacker.getActiveBodyparts(MOVE) <= 0 || healer.getActiveBodyparts(MOVE) <= 0 || healer.getActiveBodyparts(HEAL) <= 0
+  const unsafe = brokenArmor || here?.safe === false || attacker.getActiveBodyparts(MOVE) <= 0 || healer.getActiveBodyparts(MOVE) <= 0 || healer.getActiveBodyparts(HEAL) <= 0
     || attacker.hits <= attacker.hitsMax * RETREAT_RATIO || healer.hits <= healer.hitsMax * RETREAT_RATIO
     || !pairExitSafe(attacker, healer, state, sustain);
-  if (!bothOutside && (unsafe || !room)) state.phase = "retreating";
+  if (!bothOutside && (unsafe || !room)) {
+    state.phase = "retreating";
+    if (strictT3 && memberInside) state.entrySafeSince = 0;
+  }
   if (bothInside && !unsafe && (attacker.fatigue > 0 || healer.fatigue > 0) && state.phase !== "retreating") {
     state.blocker = "pair_fatigued";
     publish(state, attacker, healer);
@@ -792,7 +829,7 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
     state.phase = bothOutside ? "recovering" : "retreating";
     const recovered = bothOutside && attacker.hits === attacker.hitsMax && healer.hits === healer.hitsMax && fullActiveBody(attacker, MOVE) && fullActiveBody(healer, MOVE) && fullActiveBody(healer, HEAL) && attacker.fatigue === 0 && healer.fatigue === 0;
     if (!recovered) {
-      state.blocker = brokenArmor ? "tough_broken" : hostilePressure ? "hostile_pressure" : unsafe ? "healing_or_body" : undefined;
+      state.blocker = hostilePressure ? "hostile_pressure" : brokenArmor ? "tough_broken" : unsafe ? "healing_or_body" : undefined;
       withdraw(creep, state, creep === attacker ? state.attackerEntry : state.healerEntry);
       publish(state, attacker, healer);
       return true;
@@ -829,7 +866,7 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
       publish(state, attacker, healer);
       return true;
     }
-    if (leaveBreachExit(creep, attacker, healer, state)) { publish(state, attacker, healer); return true; }
+    if (leaveBreachExit(creep, attacker, healer, state, pressure, sustain)) { publish(state, attacker, healer); return true; }
     state.blocker = undefined;
     publish(state, attacker, healer);
     return false;
@@ -853,11 +890,11 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
     }
     // 入房也预留两轮受击；没有 fresh 目标视野时绝不盲穿出口。
     const admissionDamage = Math.max(potential.reduce((sum, tower) => sum + towerPowerAt(tower, state.attackerEntry!), 0), potential.reduce((sum, tower) => sum + towerPowerAt(tower, state.healerEntry!), 0));
-    const entryUnsafe = strictT3 && Math.max(
-      damageAfterTough(attacker.body, admissionDamage + hostileDamage!(state.attackerEntry)),
-      damageAfterTough(healer.body, admissionDamage + hostileDamage!(state.healerEntry)),
-    ) > healPower;
+    // 两人尚未到源房集结点时仍要允许靠拢，不能因当前互疗距离而把改道当成危险。
+    const entryUnsafe = !!pressure && towerDrainPairRange(attacker.pos, healer.pos) <= 1
+      && !pressure(state.attackerEntry, state.healerEntry).safe;
     if (entryUnsafe || attacker.hits < attacker.hitsMax || healer.hits < healer.hitsMax || !fullActiveBody(attacker, ATTACK) || !fullActiveBody(attacker, MOVE) || !fullActiveBody(healer, HEAL) || !fullActiveBody(healer, MOVE) || admissionDamage * 2 + DAMAGE_RESERVE >= Math.min(attacker.hits, healer.hits) || attacker.fatigue > 0 || healer.fatigue > 0) {
+      if (strictT3 && entryUnsafe) state.entrySafeSince = 0;
       state.blocker = "entry_damage_or_healing";
       state.phase = "recovering";
       // source0/49也会自动迁房；拒绝再入时先回source1/48，不能假称边界hold能留在原房。
@@ -868,6 +905,23 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
     const redOutside = outsideTile(state.attackerEntry, state.exitDirection, true);
     const greenOutside = outsideTile(state.healerEntry, state.exitDirection, true);
     const ready = range(attacker.pos, redOutside) === 0 && range(healer.pos, greenOutside) === 0;
+    if (ready && pressure) {
+      if (inwardStep(attacker, healer, state, state.attackerEntry, state.healerEntry, pressure, sustain) === undefined) {
+        state.entrySafeSince = 0;
+        state.blocker = "exit_inward_blocked";
+        publish(state, attacker, healer);
+        return true;
+      }
+      if (state.entrySafeSince !== undefined) {
+        if (!state.entrySafeSince) state.entrySafeSince = Game.time;
+        if (Game.time - state.entrySafeSince < 2) {
+          state.blocker = "entry_rechecking";
+          publish(state, attacker, healer);
+          return true;
+        }
+        delete state.entrySafeSince;
+      }
+    }
     if (ready) { state.phase = "draining"; moveAcross(creep, opposite(state.exitDirection)); }
     else move(creep, outsideTile(entry, state.exitDirection, true), state.retreatRoom, true);
   } else if (creep.room.name === targetRoom) {
