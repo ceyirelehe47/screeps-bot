@@ -87,6 +87,45 @@ export function pushBlockingCreep(pusher: AnyCreep, blocker: AnyCreep): boolean 
   return false;
 }
 
+/** 路径目标可随敌军移动而变化；驻军和本房领取强化的士兵只有连续原地尝试出发才申请让路。 */
+function stalledMilitaryCreep(creep: AnyCreep, blocker: AnyCreep | null): boolean {
+  if (!isStandardCreep(creep) || creep.fatigue || creep.spawning) return false;
+  const guard = creep.memory.role === "homeDefender" && blocker && isStandardCreep(blocker)
+    && blocker.memory.role === "siegeUnit" && isDefenseMode(creep.room.name);
+  const preparing = creep.memory.role === "siegeUnit" && !creep.memory.ready && creep.room.controller?.my;
+  if (!guard && !preparing) return false;
+  const state = ensureCreepMovementState(creep);
+  const {x, y, roomName} = creep.pos;
+  const last = state.defenseStep;
+  if (!last || last.room !== roomName || last.x !== x || last.y !== y || last.at < Game.time - 1 || last.at > Game.time) {
+    state.defenseStep = {x, y, room: roomName, since: Game.time, at: Game.time};
+    return false;
+  }
+  last.at = Game.time;
+  return Game.time - last.since >= 2;
+}
+
+/** 窄道中交换两个已占的格子；守军当前位置必须也是挡路单位能安全站立的位置。 */
+function yieldToMilitaryCreep(mover: Creep, blocker: AnyCreep): boolean {
+  if (!isStandardCreep(blocker) || blocker.spawning || blocker.fatigue ||
+      !["carrier", "worker", "siegeUnit"].includes(blocker.memory.role ?? "") ||
+      isExitTile(mover.pos) || !isYieldTileWalkable(mover.pos, blocker) ||
+      !isPositionAllowedForCreep(blocker, mover.pos)) return false;
+  if (mover.memory.role === "siegeUnit" && blocker.memory.role === "siegeUnit" &&
+      (blocker.ticksToLive ?? Infinity) <= (mover.ticksToLive ?? 0)) return false;
+  const previous = getMoveIntentReceipt(blocker);
+  if (previous?.kind === "defenseYield") return false;
+  // 对方已有无阻塞的去路，守军可以正常跟步，无需改写它的动作。
+  if (previous?.attempted && !findMyOwnedUnitAt(new RoomPosition(previous.attempted.x, previous.attempted.y, previous.attempted.roomName), blocker)) return false;
+  const code = issueMove(blocker, blocker.pos.getDirectionTo(mover.pos), previous, "defenseYield");
+  if (code !== OK) return false;
+  const state = ensureCreepMovementState(blocker);
+  delete state.movePathState;
+  state.movementPushedAt = Game.time;
+  recordMovementMetric("yieldPushes", mover.pos.roomName);
+  return true;
+}
+
 export function moveToAdjacentPosition(creep: AnyCreep, nextPos: RoomPosition): ScreepsReturnCode {
   if (creep.pos.getRangeTo(nextPos) > 1) {
     return ERR_NO_PATH;
@@ -96,12 +135,18 @@ export function moveToAdjacentPosition(creep: AnyCreep, nextPos: RoomPosition): 
   const attempted = getMoveIntentAttemptedPosition(creep.pos, direction);
   if (!attempted || attempted.roomName !== nextPos.roomName || attempted.x !== nextPos.x || attempted.y !== nextPos.y) return ERR_NO_PATH;
   const destination = getMoveIntentDestination(creep.pos, direction);
-  if (destination && hasMoveDestinationConflict(destination, [creep])) return ERR_BUSY;
   const blockingCreep = findMyOwnedUnitAt(nextPos, creep);
+  const stalled = stalledMilitaryCreep(creep, blockingCreep);
+  if (destination && hasMoveDestinationConflict(destination, [creep])) return ERR_BUSY;
   if (!blockingCreep) {
     return issueMove(creep, direction);
   }
 
+  if (stalled && isStandardCreep(creep) && !getMoveIntentReceipt(creep) && yieldToMilitaryCreep(creep, blockingCreep)) {
+    const code = issueMove(creep, direction);
+    if (code !== OK) cancelMoveIntent(blockingCreep, getMoveIntentReceipt(blockingCreep)!);
+    return code;
+  }
   if (isHeadOnWarDuoSwap(creep, blockingCreep)) {
     if (pushBlockingCreep(creep, blockingCreep)) {
       return issueMove(creep, direction);
@@ -124,7 +169,7 @@ export interface MoveIntentReceipt {
   readonly tick: number;
   readonly actorId: string;
   readonly direction: DirectionConstant;
-  readonly kind: "role" | "yield";
+  readonly kind: "role" | "yield" | "defenseYield";
   readonly from: Readonly<{ x: number; y: number; roomName: string }>;
   /** 引擎原房坐标估计；任一轴越界时整步忽略，保留原坐标。 */
   readonly attempted: Readonly<{ x: number; y: number; roomName: string }> | null;
@@ -223,7 +268,7 @@ export function getMoveIntentReceipt(creep: AnyCreep): MoveIntentReceipt | undef
 }
 
 /** 与原 native 调用、Profiler、返回值一致；失败尝试不覆盖先前成功意图。 */
-export function issueMove(creep: AnyCreep, direction: DirectionConstant, replace?: MoveIntentReceipt, kind: "role" | "yield" = "role"): CreepMoveReturnCode {
+export function issueMove(creep: AnyCreep, direction: DirectionConstant, replace?: MoveIntentReceipt, kind: MoveIntentReceipt["kind"] = "role"): CreepMoveReturnCode {
   const receipts = currentMoveReceipts();
   const previous = receipts.get(creep);
   if (previous && previous.direction === direction && replace !== previous) {
@@ -290,7 +335,12 @@ export function resolveTrafficIntents(): { checked: number; canceled: number; un
     rows.push(actor); occupants.set(key, rows);
   }
   const priority = (actor: AnyCreep): number => {
-    if (isStandardCreep(actor)) return actor.memory.role === "homeDefender" ? 3 : 1;
+    if (isStandardCreep(actor)) {
+      if (actor.memory.role === "homeDefender") return 4;
+      if (receipts.get(actor)?.kind === "defenseYield") return 3;
+      if (actor.memory.role === "siegeUnit" && !actor.memory.ready && actor.room.controller?.my) return 2;
+      return 1;
+    }
     return actor.memory.tasks?.some(task => task.type === "renew") ? 2 : 1;
   };
   const attemptedActors = new Map<string, Set<AnyCreep>>();

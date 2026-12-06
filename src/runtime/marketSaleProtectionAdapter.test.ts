@@ -191,6 +191,21 @@ beforeEach(() => {
 
 describe("collectLiveMarketSaleProtectionLedger", () => {
 
+  it("持续围城为五种强化预留原矿，终止后释放", () => {
+    Game.rooms[ROOM] = createRoom(ROOM, { X: 30_000 }, { X: 1_000 });
+    mockFloors({ [ROOM]: { X: 0 } });
+    Memory.data!.war = { W2N2: {
+      targetRoom: "W2N2", sourceRoom: ROOM, status: "staging", reason: "manual", squad: "siege",
+      oneShot: false, attempts: 1, createdAt: 1, updatedAt: 1,
+    } };
+    const demand = () => collectLiveMarketSaleProtectionLedger(catalystConfig(), undefined, {
+      candidates: [{ roomName: ROOM, resource: RESOURCE_CATALYST }],
+    }).entries[getMarketProtectionEntryKey(ROOM, RESOURCE_CATALYST)].boostWar;
+    expect(demand()).toBe(15_000);
+    Memory.data!.war.W2N2.status = "done";
+    expect(demand()).toBe(0);
+  });
+
   it("PB 未准入发现目录不阻塞原矿出售，已分配 Boost 仍完整保护", () => {
     Game.rooms[ROOM] = createRoom(ROOM, { X: 30_000 }, { X: 1_000 });
     mockFloors({ [ROOM]: { X: 0 } });

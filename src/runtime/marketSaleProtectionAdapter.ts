@@ -77,6 +77,14 @@ const WAR_T3_BOOSTS: readonly ResourceConstant[] = [
   RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE,
 ];
 
+const WAR_SIEGE_BOOSTS: readonly ResourceConstant[] = [
+  RESOURCE_CATALYZED_ZYNTHIUM_ALKALIDE,
+  RESOURCE_CATALYZED_GHODIUM_ALKALIDE,
+  RESOURCE_CATALYZED_KEANIUM_ALKALIDE,
+  RESOURCE_CATALYZED_ZYNTHIUM_ACID,
+  RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE,
+];
+
 const BASE_REACTION_MINERALS = new Set<ResourceConstant>([
   RESOURCE_HYDROGEN,
   RESOURCE_OXYGEN,
@@ -1551,7 +1559,7 @@ function collectWar(): SourceCollection {
       continue;
     }
     if (task.status === "done" || task.status === "failed") continue;
-    if (task.squad !== "t3Duo" && task.boostTier !== "t3") continue;
+    if (task.squad !== "siege" && task.squad !== "t3Duo" && task.boostTier !== "t3") continue;
     const activeGeneration = asRecord(task.activeGeneration);
     const boostTaskId =
       typeof activeGeneration?.boostTaskId === "string" &&
@@ -1564,7 +1572,7 @@ function collectWar(): SourceCollection {
       complete = false;
       continue;
     }
-    for (const resource of WAR_T3_BOOSTS) {
+    for (const resource of task.squad === "siege" ? WAR_SIEGE_BOOSTS : WAR_T3_BOOSTS) {
       complete =
         appendBoostWarReactionDemand(
           facts,

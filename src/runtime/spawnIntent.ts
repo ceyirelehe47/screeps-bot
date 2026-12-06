@@ -3,14 +3,14 @@ import type { RoleName } from "@/types/system";
 export type SpawnIntent = "local" | "income" | "expedition";
 
 const OUTBOUND_ROLES = new Set<RoleName>([
-  "warGuard",
+  "warGuard", "siegeUnit",
   "colonizerHarvester", "colonizerWorker", "colonizerUpgrader", "crossShardColonizerHarvester",
   "crossShardColonizerWorker", "crossShardClaimer", "remoteCarrier", "remoteMiningCarrier",
   "remoteMiningReserver", "remoteWorker", "remoteDefender", "claimer", "scout", "flagScout", "powerBankScout",
   "powerBankAttacker", "powerBankHealer", "powerBankHauler", "depositHarvester",
 ]);
 const EXPEDITION_ROLES = new Set<RoleName>([
-  "warGuard",
+  "warGuard", "siegeUnit",
   "powerBankAttacker", "powerBankHealer", "powerBankHauler", "depositHarvester",
   "claimer", "colonizerWorker", "colonizerUpgrader",
   "crossShardClaimer", "crossShardColonizerWorker", "crossShardColonizerHarvester",

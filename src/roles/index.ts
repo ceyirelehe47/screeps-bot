@@ -1,3 +1,4 @@
+import { siegeUnitRole } from "./siegeUnit";
 import { carrierRole } from "@/roles/carrier";
 import { claimerRole } from "@/roles/claimer";
 import { flagScoutRole } from "@/roles/flagScout";
@@ -47,6 +48,7 @@ export const roleRegistry: Record<RoleName, RoleFactory> = {
   homeDefender: homeDefenderRole,
   warGuard: warGuardRole,
   meleeAttacker: meleeAttackerRole,
+  siegeUnit: siegeUnitRole,
   healer: healerRole,
   crossShardClaimer: crossShardClaimerRole,
   flagScout: flagScoutRole,

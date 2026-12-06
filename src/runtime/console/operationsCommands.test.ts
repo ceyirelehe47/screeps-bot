@@ -6,8 +6,18 @@ jest.mock("@/runtime/warControl", () => ({
   stopWarRoom: jest.fn(),
 }));
 
-import { stopColonization } from "@/runtime/console/operationsCommands";
-import { releaseWarTaskOwner } from "@/runtime/warControl";
+import { startWarCommand, stopColonization } from "@/runtime/console/operationsCommands";
+import { releaseWarTaskOwner, startWarRoom } from "@/runtime/warControl";
+
+it("控制台区分默认单次、自动持续和手动围城，不改变显式双人任务", () => {
+  jest.mocked(startWarRoom).mockReturnValue("ok");
+  for (const [squad, oneShot, expected] of [
+    [undefined, true, "t3Duo"], [undefined, false, undefined], ["siege", false, "siege"], ["t3Duo", false, "t3Duo"],
+  ] as const) {
+    startWarCommand("E3N57", "E1N57", squad, undefined, oneShot);
+    expect(startWarRoom).toHaveBeenLastCalledWith("E3N57", "E1N57", expect.objectContaining({ squad: expected, oneShot }));
+  }
+});
 
 describe("operations War owner cleanup", () => {
   beforeEach(() => {

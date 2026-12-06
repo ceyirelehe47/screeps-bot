@@ -18,6 +18,7 @@ const EXPECTED_ROLES = [
   "colonizerWorker",
   "colonizerUpgrader",
   "meleeAttacker",
+  "siegeUnit",
   "healer",
   "homeDefender",
   "warGuard",
@@ -79,7 +80,7 @@ describe("roleCatalog", () => {
     expect(activeRoles).toEqual(
       EXPECTED_ROLES.filter((role) => role !== "hubUpgrader").sort(),
     );
-    expect(activeRoles).toHaveLength(29);
+    expect(activeRoles).toHaveLength(30);
     expect(legacyRoles).toEqual(["hubUpgrader"]);
     expect(Object.isFrozen(ROLE_CATALOG)).toBe(true);
   });

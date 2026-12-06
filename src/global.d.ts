@@ -3,7 +3,7 @@ import type { DepositHarvesterMemory } from "@/runtime/depositHarvest";
 import type { HubProgressSnapshot } from "@/runtime/hubProgress";
 import type { CpuMonitorHeapSnapshot } from "@/runtime/cpuMonitor";
 import type { AddFactoryTaskResult, CancelFactoryTaskResult, FactoryTask } from "@/runtime/factoryControl";
-import type { StartWarOptions, StartWarPatrolOptions, StartWarPatrolResult, StartWarResult, StopWarOptions, StopWarResult, WarStatusSnapshot } from "@/runtime/warControl";
+import type { WarSquad, StartWarOptions, StartWarPatrolOptions, StartWarPatrolResult, StartWarResult, StopWarOptions, StopWarResult, WarStatusSnapshot } from "@/runtime/warControl";
 import type { RemoteDefenseStatusSnapshot } from "@/runtime/console/remoteDefenseCommands";
 import type { MarketDirectContinuousPermitRequest } from "@/runtime/marketDirectContinuousAutomation";
 import type { OperatorDirectPendingEvidence } from "@/runtime/marketSaleDirectPending";
@@ -233,7 +233,7 @@ declare global {
   var stopWar: (targetRoom: string, suicide?: boolean) => string;
   var stopWarRaw: (targetRoom: string, options?: StopWarOptions) => StopWarResult | string;
   var startWarRebuildWatch: (sourceRoom: string, targetRooms: string[], enemyUsername: string, intervalTicks?: number, sharedSquad?: boolean) => string;
-  var startWar: (targetRoom: string, sourceRoom: string, squad?: "standard" | "t3Duo" | "towerDrainDuo", routeRooms?: string[] | string, oneShot?: boolean) => string;
+  var startWar: (targetRoom: string, sourceRoom: string, squad?: WarSquad, routeRooms?: string[] | string, oneShot?: boolean) => string;
   var startWarRaw: (targetRoom: string, sourceRoom: string, options?: StartWarOptions) => StartWarResult | string;
   var startWarPatrol: (sourceRoom: string, targetRooms: string[] | string, intervalTicks?: number) => string;
   var startWarPatrolRaw: (sourceRoom: string, targetRooms: string[] | string, options?: StartWarPatrolOptions) => StartWarPatrolResult | string;
@@ -744,6 +744,8 @@ declare global {
     _warMoveIntentAt?: number;
     _warPartnerConfigName?: string;
     _warDetached?: boolean;
+    _siegeSlot?: number;
+    _siegeReliefSlot?: number;
     _optionalBoostSkipped?: string;
     _warQueued?: boolean;
     /** 已退出共享清剿的多余成员撤回此源房回收。 */

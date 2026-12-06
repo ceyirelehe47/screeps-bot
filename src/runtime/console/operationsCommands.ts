@@ -233,10 +233,12 @@ export function startWarRaw(targetRoom: string, sourceRoom: string, options: Sta
 export function startWarCommand(
   targetRoom: string,
   sourceRoom: string,
-  squad: WarSquad = "t3Duo",
+  squad?: WarSquad,
   routeRooms?: string[] | string,
   oneShot = true,
 ): string {
+  // 默认单次出击仍为双人队。持续任务未指定编组时，交给战争调度按目标房自动选择。
+  if (squad === undefined && oneShot) squad = "t3Duo";
   const boostTier: WarBoostTier | undefined = squad === "t3Duo" ? "t3" : undefined;
   return formatWarResult(startWarRaw(targetRoom, sourceRoom, {
     squad,

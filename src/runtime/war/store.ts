@@ -1,3 +1,4 @@
+import { siegeSlots, siegeConfigName } from "./siegeRoster";
 import { isDue } from "@/runtime/cadence";
 import { queuedConfigNames, queuedSpawns, spawningForConfig } from "./spawnIndex";
 import { getSquadPolicy, getHealerCount, getMeleeCount } from "./squadPolicy/index";
@@ -7,7 +8,7 @@ import { DEFAULT_PATROL_INTERVAL_TICKS, MIN_PATROL_INTERVAL_TICKS, WAR_CONTROLLE
 
 export type WarStatus = "queued" | "staging" | "clearing" | "downgrading" | "patrol_waiting" | "done" | "failed";
 
-export type WarSquad = "standard" | "t3Duo" | "towerDrainDuo";
+export type WarSquad = "siege" | "standard" | "t3Duo" | "towerDrainDuo";
 
 export type WarBoostTier = "t3";
 
@@ -58,6 +59,21 @@ export function registerWarSpawn(configName: string, creepName: string): void {
 }
 
 export interface WarTask {
+  siegeLaunched?: boolean;
+  siegeWingCount?: 2 | 3;
+  siegeExhausted?: ResourceConstant[];
+  siegeStagingRoom?: string;
+  siegeAvoidUntil?: Record<string, number>;
+  siegeCore?: Id<StructureSpawn>;
+  siegeGates?: Record<number,Id<Structure>>;
+  siegeFlankRoute?: string[];
+  siegeShortSince?: Record<number, number>;
+  siegeFront?: Record<number, number>;
+  siegeFormationOrder?: Record<number, number[]>;
+  siegeBreach?: Record<number, Id<Structure>>;
+  siegeStrike?: Record<number, {spawn: Id<StructureSpawn>; tiles: {x:number; y:number}[]}>;
+  siegeWings?: Record<number, boolean>;
+  siegeAnchors?: Record<number, {x:number; y:number}>;
   autoTactic?: true;
   order?: WarOrder;
   review?: WarReview;
@@ -293,6 +309,7 @@ export function getPatrolInterval(task: WarTask): number {
 }
 
 export function getExpectedTaskConfigNames(task: WarTask): string[] {
+  if (task.squad === "siege") return siegeSlots(task).map((_, i) => siegeConfigName(task, i));
   if (getSquadPolicy(task).duo && task.activeGeneration) {
     return Object.values(task.activeGeneration.configNames);
   }
@@ -343,5 +360,7 @@ export function getControllerAttackConfigName(task: WarTask): string {
 
 export function getWarBoostOwnerReferences(): ReadonlySet<string> {
   return new Set(Object.values(Memory.data?.war ?? {}).flatMap(task =>
-    task.activeGeneration?.boostTaskId ? [task.activeGeneration.boostTaskId] : []));
+    task.squad === "siege" && (task.status === "staging" || task.status === "clearing")
+      ? [getLegacyWarBoostTaskId(task)]
+      : task.activeGeneration?.boostTaskId ? [task.activeGeneration.boostTaskId] : []));
 }

@@ -562,6 +562,98 @@ describe("towerDrainDuo 战争控制", () => {
     resetRuntimeServices();
   }
 
+  function setupSiegeRoom(funded: boolean): Room {
+    const source = Game.rooms.E1N57;
+    const labs = Array.from({ length: 6 }, (_, i) => ({ id: "lab" + i, structureType: STRUCTURE_LAB, store: createMockStore({}) }));
+    (source.find as jest.Mock).mockImplementation(type => type === FIND_MY_STRUCTURES ? labs : []);
+    if (funded) {
+      Object.assign(source.storage!, { store: createMockStore({ energy: 300000, XGHO2: 9000, XLHO2: 9000, XKHO2: 9000, XZHO2: 9000, XZH2O: 9000 }) });
+      Game.spawns.Spawn2 = Object.assign(createSpawn(source), { id: "spawn-2", name: "Spawn2" });
+      Game.spawns.Spawn3 = Object.assign(createSpawn(source), { id: "spawn-3", name: "Spawn3" });
+    }
+    const spawn = { id: "enemy", structureType: STRUCTURE_SPAWN, pos: new MockPos(20, 20, "E3N57") } as unknown as StructureSpawn;
+    const towers = Array.from({ length: 3 }, (_, i) => ({
+      id: "tower" + i, structureType: STRUCTURE_TOWER, pos: new MockPos(15, 18 + i, "E3N57"), store: createMockStore({ energy: 900 }),
+    } as unknown as StructureTower));
+    const target = createTargetRoom([], [spawn, ...towers]);
+    Object.assign(target.controller!, { level: 8, owner: { username: "Opponent" } });
+    const find = target.find;
+    Object.assign(target, {
+      find: (type: FindConstant, opts?: Parameters<Room["find"]>[1]) => type === FIND_HOSTILE_SPAWNS ? [spawn] : find(type, opts),
+      lookForAt: () => [{ structureType: STRUCTURE_RAMPART }],
+    });
+    Game.rooms[target.name] = target;
+    return target;
+  }
+
+  it.each([false, true])("持续任务自动编组、重复下单、清空确认与释放，满足三翼条件=%s", funded => {
+    const target = setupSiegeRoom(funded);
+    const prep = jest.spyOn(combatBoosts, "prepareBoosts").mockReturnValue({ status: "ready", labs: [] });
+    const release = jest.spyOn(combatBoosts, "releaseBoostLabs");
+    const options = { oneShot: false, routeRooms: ["E1N57", "E2N57", target.name] };
+    startWarRoom(target.name, "E1N57", options);
+    runWarControl();
+    const task = Memory.data!.war![target.name];
+    expect(task).toMatchObject({ squad: "siege", status: "staging", siegeWingCount: funded ? 3 : 2, autoTactic: true });
+    expect(task.activeGeneration).toBeUndefined();
+    expect(prep.mock.calls[0][3]?.size).toBe(5);
+    const names = Object.keys(Memory.data!.creepConfigs!);
+    expect(names).toHaveLength(4);
+    expect(names.every(name => Memory.data!.creepConfigs![name].role === "siegeUnit")).toBe(true);
+    expect(Object.values(Game.spawns).flatMap(s => s.memory.spawnList ?? []).sort()).toEqual(names.sort());
+    nextTick();
+    startWarRoom(target.name, "E1N57", options);
+    runWarControl();
+    expect(Memory.data!.war![target.name]).toBe(task);
+    expect(Object.values(Game.spawns).flatMap(s => s.memory.spawnList ?? []).sort()).toEqual(names);
+    Game.rooms[target.name] = createTargetRoom();
+    nextTick(); runWarControl();
+    expect(task.order).toBe("confirm");
+    expect(task.assetsReleasedAt).toBeUndefined();
+    Game.time += 100; resetRuntimeServices(); runWarControl();
+    expect(task.status).toBe("done");
+    expect(task.assetsReleasedAt).toBe(Game.time);
+    expect(Object.keys(Memory.data!.creepConfigs!)).toEqual([]);
+    expect(Object.values(Game.spawns).flatMap(s => s.memory.spawnList ?? [])).toEqual([]);
+    expect(release).toHaveBeenCalledWith("war:E1N57:E3N57", "E1N57");
+  });
+
+  it("首翼单次出击途中损失后仍能补齐下一翼，整队耗尽后释放配置", () => {
+    const target = setupSiegeRoom(false);
+    jest.spyOn(combatBoosts, "prepareBoosts").mockReturnValue({ status: "ready", labs: [] });
+    startWarRoom(target.name, "E1N57", { squad: "siege", oneShot: true });
+    runWarControl();
+    const spawn = Game.spawns.Spawn1;
+    expect(spawn.memory.spawnList).toHaveLength(4);
+    spawn.memory.spawnList = [];
+    nextTick(); runWarControl();
+    expect(spawn.memory.spawnList).toHaveLength(4);
+    expect(spawn.memory.spawnList.every(name => Number(name.split(":").pop()) >= 4)).toBe(true);
+    spawn.memory.spawnList = [];
+    nextTick(); runWarControl();
+    expect(Memory.data!.war![target.name]).toMatchObject({ status: "failed", failReason: "siege_force_lost" });
+    expect(Object.keys(Memory.data!.creepConfigs!)).toHaveLength(0);
+  });
+
+  it("孵化容量不足时不撤销原有双人任务", () => {
+    const target = setupSiegeRoom(false);
+    const source = Game.rooms.E1N57;
+    startWarRoom(target.name, source.name, { squad: "t3Duo", oneShot: false });
+    const original = Memory.data!.war![target.name];
+    source.energyCapacityAvailable = 5600;
+    expect(startWarRoom(target.name, source.name, { squad: "siege" })).toMatch(/energy capacity/);
+    expect(Memory.data!.war![target.name]).toBe(original);
+  });
+
+  it("带盾目标仍尊重手动指定的 T3 双人耗塔队", () => {
+    const target = setupSiegeRoom(false);
+    jest.spyOn(combatBoosts, "prepareBoosts").mockReturnValue({ status: "ready", labs: [] });
+    startWarRoom(target.name, "E1N57", { squad: "t3Duo", tactic: "t3TowerDrainDuo", oneShot: false, routeRooms: ["E1N57", "E2N57", target.name] });
+    runWarControl();
+    expect(Memory.data!.war![target.name]).toMatchObject({ squad: "t3Duo", tactic: "t3TowerDrainDuo", activeGeneration: { id: 1 } });
+    expect(Object.values(Memory.data!.creepConfigs!).map(config => config.role).sort()).toEqual(["healer", "meleeAttacker"]);
+  });
+
   it("手动由 T3 切回标准编队后按两攻一疗生产", () => {
     startWarRoom("E3N57", "E1N57", { squad: "t3Duo" });
     startWarRoom("E3N57", "E1N57", { squad: "standard" });

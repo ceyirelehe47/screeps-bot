@@ -1,3 +1,4 @@
+import { SIEGE_BODIES } from "@/runtime/war/siegeRoster";
 import type { RoleName } from "@/types/system";
 import { COLONIZATION_UPGRADER_BODY } from "@/config/colonizationSupport";
 import {
@@ -290,6 +291,7 @@ export const spawnProfiles: Record<RoleName, SpawnBodyGenerator> = {
   colonizerWorker: oneOneOneBody,
   colonizerUpgrader: () => [...COLONIZATION_UPGRADER_BODY],
   meleeAttacker: meleeAttackBody,
+  siegeUnit: () => [...SIEGE_BODIES.escort],
   healer: healerBody,
   homeDefender: homeDefenderBody,
   warGuard: () => [...Array(8).fill(RANGED_ATTACK), ...Array(10).fill(MOVE), HEAL, HEAL],
