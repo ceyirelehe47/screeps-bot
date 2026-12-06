@@ -181,6 +181,24 @@ describe("towerDrainDuo 公共战术门", () => {
     expect(healer.heal).toHaveBeenLastCalledWith(healer);
   });
 
+  it("六塔补满后内侧合计约 1230 原始伤害，治疗可覆盖最坏的集中穿透", () => {
+    const towers = [12, 17, 19, 19, 19, 20].map((x, i) => tower("refill-" + i, 1000, x, i === 0 ? 3 : 25 + i));
+    const { attacker, healer } = t3Pair(false, towers);
+    const sustain = towerDrainSustain(attacker, healer, 960);
+    expect(sustain.sustainable(1230)).toBe(true);
+    expect(sustain.sustainable(1350)).toBe(false);
+    expect(sustain.exitSafe(1230, 3, true, 1000)).toBe(true);
+    expect(towerDrainSustain(attacker, healer, 600).sustainable(1230)).toBe(false);
+    const advance = deferredBorderFrame([attacker, healer]);
+    for (const actor of [attacker, healer]) runTowerDrainPair(actor, TARGET, actor === healer ? RED_CONFIG : GREEN_CONFIG, true);
+    advance();
+    expect([attacker.pos.x, healer.pos.x]).toEqual([1, 1]);
+    healer.hits -= 370;
+    healer.body.slice(0, 4).forEach((part, i) => { part.hits = i === 3 ? 30 : 0; });
+    expect(runTowerDrainPair(attacker, TARGET, GREEN_CONFIG, true)).toBe(false);
+    expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
+  });
+
   it("真实角色在有能量的塔下攻击相邻目标，按缺血量选治疗对象且不被二次覆盖", () => {
     const near = tower("adjacent", 1000, 6, 25);
     Object.assign(near, { hits: 3000, hitsMax: 3000 });

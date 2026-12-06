@@ -16,7 +16,7 @@ function frontArmor(creep: Creep): { capacity: number; ratio: number; missing: n
  * 每座塔每 tick 只能选择一名成员，按两人所在格中较高的伤害计一次。
  * 设 D 为两人合计减伤后伤害上界，S 为总缺血。近身治疗缺血较多者，
  * S' <= S - min(H,S/2) + D。H >= D 时 S 不超过 max(S初始, 2D)。
- * 再留一轮 D 给治疗结算前的集火，确保减伤始终有足够的前置 TOUGH。
+ * 若集火能穿透当前剩余 TOUGH，还要单独验证未减免的伤害。
  */
 export function towerDrainSustain(attacker: Creep, healer: Creep, heal: number) {
   const red = frontArmor(attacker), green = frontArmor(healer);
@@ -29,7 +29,14 @@ export function towerDrainSustain(attacker: Creep, healer: Creep, heal: number) 
   function sustainable(raw: number): boolean {
     if (!linked || !armor || !heal) return false;
     const loss = damage(raw);
-    return loss <= heal && Math.max(missing, 2 * loss) + loss <= armor;
+    if (loss > heal) return false;
+    const limit = 2 * loss;
+    if (Math.max(missing, limit) + loss <= armor) return true;
+    // 治疗能补满较伤者时，设其缺血 m，另一人至多还缺 min(m, 2D-m)。
+    // 最坏为全压较伤者，穿透伤害随 m 分段线性凸增。只需检查 m=D 和 m=2D：
+    // 前者仍有完整减伤，后者要求计入穿透后的新损失也不超过 2D。
+    if (missing > limit || heal < limit || armor < limit) return false;
+    return raw - (armor - limit) * (1 - ratio) / ratio + 1 <= limit;
   }
   // 退路失联时按全程无治疗计算；最后跨房的两轮同样不抵扣治疗。
   function exitSafe(raw: number, rounds: number, linkedPath: boolean, reserve: number): boolean {
