@@ -40,15 +40,16 @@ export function towerDrainSustain(attacker: Creep, healer: Creep, heal: number) 
   }
   // 仅供一步可退的入口近战。按当前两人的实际缺血复算一轮，禁止把这份许可用于深入。
   function canHoldExit(raw: number, reserve: number): boolean {
-    if (!linked || !armor || !heal) return false;
+    if (!linked || !armor || !heal || attacker.fatigue || healer.fatigue) return false;
     const loss = damage(raw);
     const worse = Math.max(red.missing, green.missing);
     const next = missing - Math.min(heal, worse) + loss;
-    // 本轮集火不能穿甲，治疗只给缺血较多的一人。再预留两轮无治疗撤离的余量。
+    // 本轮集火不能穿甲，治疗只给缺血较多的一人。两次暴露是本轮和下一轮踏回出口，
+    // 从当前较伤者的剩余装甲起算，全程不抵扣治疗；从 next 再算两轮会重复本轮。
     if (2 * loss > armor || worse + loss > armor || next > Math.min(heal, armor)) return false;
     const exposed = 2 * raw;
-    const absorbed = Math.min(exposed, (armor - next) / ratio);
-    return hp - next - Math.ceil(exposed - absorbed * (1 - ratio)) > reserve;
+    const absorbed = Math.min(exposed, (armor - worse) / ratio);
+    return hp - worse - Math.ceil(exposed - absorbed * (1 - ratio)) > reserve;
   }
   // 退路失联时按全程无治疗计算；最后跨房的两轮同样不抵扣治疗。
   function exitSafe(raw: number, rounds: number, linkedPath: boolean, reserve: number): boolean {

@@ -328,6 +328,28 @@ describe("towerDrainDuo 公共战术门", () => {
     expect(attacker.memory._warTowerDrain).toMatchObject({ phase: "retreating", blocker: "hostile_pressure" });
   });
 
+  it("四塔补能后 841 塔伤叠加 750 近战，连续分火时不重复预扣本轮", () => {
+    const towers = [17, 19, 19, 22].map((x, i) => tower("live-" + i, 1000, x, 22 + i));
+    const { attacker, healer } = t3Pair(false, towers, [meleeGuard(1, 27)]);
+    attacker.pos = new MockPos(1, 25, TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(1, 26, TARGET) as unknown as RoomPosition;
+    const wound = (c: Creep, missing: number) => {
+      c.hits = c.hitsMax - missing;
+      c.body.slice(0, 10).forEach((p, i) => { p.hits = Math.max(0, Math.min(100, 100 + i * 100 - missing)); });
+    };
+    for (let tick = 0; tick < 12; tick++) {
+      wound(attacker, tick % 2 ? 414 : 207);
+      wound(healer, 270);
+      expect(runTowerDrainPair(attacker, TARGET, GREEN_CONFIG, true)).toBe(false);
+      expect(runTowerDrainPair(healer, TARGET, RED_CONFIG, true)).toBe(false);
+      expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
+      expect(healer.heal).toHaveBeenLastCalledWith(tick % 2 ? attacker : healer);
+      Game.time++;
+    }
+    healer.fatigue = 2;
+    expect(towerDrainSustain(attacker, healer, 960).canHoldExit(1591, 1000)).toBe(false);
+  });
+
   it("两名近战分别计入，近距离远程范围伤害也不能只计一次", () => {
     for (const ranged of [false, true]) {
       const second = meleeGuard(2, 26);
