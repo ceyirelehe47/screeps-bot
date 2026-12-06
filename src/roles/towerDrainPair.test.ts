@@ -203,6 +203,36 @@ describe("towerDrainDuo 公共战术门", () => {
     expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
   });
 
+  it.each([false, true])("维修工临时堵住通道远端时继续原地作业，实体封死才重选入口，绿先行=%s", greenFirst => {
+    // 将北侧入口旋转为左侧。维修工占用终端前最后一个可达格，队员身旁仍有可拆屏障。
+    const block = (x: number, y: number): StructureWall => ({
+      id: "wall-" + x + "-" + y, structureType: STRUCTURE_WALL, pos: new MockPos(x, y, TARGET),
+    } as unknown as StructureWall);
+    const walls = [block(1, 24), ...Array.from({ length: 10 }, (_, i) => block(2, 24 + i))];
+    const terminal = { id: "core", structureType: STRUCTURE_TERMINAL, pos: new MockPos(2, 34, TARGET) } as unknown as StructureTerminal;
+    const repairer = carrier(1, 34);
+    const structures = [...walls, terminal, tower("far", 1000, 24, 33)];
+    const { attacker, healer } = t3Pair(false, structures, [repairer]);
+    attacker.pos = new MockPos(1, 25, TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(1, 26, TARGET) as unknown as RoomPosition;
+    attacker.memory._warTowerDrain = state("breaching");
+    const run = () => (greenFirst ? [healer, attacker] : [attacker, healer]).map(actor =>
+      runTowerDrainPair(actor, TARGET, actor === healer ? RED_CONFIG : GREEN_CONFIG, true));
+    expect(run()).toEqual([false, false]);
+    Game.time++;
+    repairer.pos = new MockPos(1, 33, TARGET) as unknown as RoomPosition;
+    expect(run()).toEqual([false, false]);
+    expect(attacker.memory._warTowerDrain?.phase).toBe("breaching");
+    expect(attacker.memory._warTowerDrain?.reselectRequested).toBeFalsy();
+    expect(attacker.move).not.toHaveBeenCalled();
+    expect(healer.move).not.toHaveBeenCalled();
+    Game.time++;
+    repairer.pos = new MockPos(1, 34, TARGET) as unknown as RoomPosition;
+    structures.push(block(1, 33));
+    expect(run()).toEqual([true, true]);
+    expect(attacker.memory._warTowerDrain).toMatchObject({ phase: "retreating", reselectRequested: true });
+  });
+
   it("真实角色在有能量的塔下攻击相邻目标，按缺血量选治疗对象且不被二次覆盖", () => {
     const near = tower("adjacent", 1000, 6, 25);
     Object.assign(near, { hits: 3000, hitsMax: 3000 });

@@ -384,11 +384,11 @@ function entryTerrain(roomName: string): Uint8Array { return warTerrain(roomName
 
 /** 内区连通性只作入口选择依据，不缓存或代替塔伤、身体和执行矩阵许可。 */
 const entryGraphs = new Map<string, { canStand(tile: EntryTile): boolean; component(tile: EntryTile): number }>();
-function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = false) {
+function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = false, ignoreCreeps = false) {
   const structuresKey = room ? warGeometry(room, true).signature : "unseen";
   const plain = forcePlain || !!room && refillableTowers(room).length > 0;
   const sites = room?.find(FIND_CONSTRUCTION_SITES) ?? [];
-  const hostiles = room?.find(FIND_HOSTILE_CREEPS) ?? [];
+  const hostiles = ignoreCreeps ? [] : room?.find(FIND_HOSTILE_CREEPS) ?? [];
   const key = `${warTerrainVersion(roomName)}:${roomName}:${structuresKey}:${plain}:${room?.controller?.pos?.x}:${room?.controller?.pos?.y}:${sites.filter(s => s.my && !isWalkableConstructionSite(s)).map(s => `${s.pos.x}:${s.pos.y}`).sort().join("|")}:${hostiles.map(c => `${c.pos.x}:${c.pos.y}`).sort().join("|")}`;
   const old = entryGraphs.get(key); if (old) return old;
   const terrain = entryTerrain(roomName);
@@ -403,7 +403,7 @@ function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = f
   for (const structure of structures) if (structure.structureType === STRUCTURE_PORTAL || !isWalkableStructure(structure)) passable[structure.pos.x * 50 + structure.pos.y] = 0;
   if (room?.controller?.pos) passable[room.controller.pos.x * 50 + room.controller.pos.y] = 0;
   if (room) for (const site of room.find(FIND_CONSTRUCTION_SITES)) if (site.my && !isWalkableConstructionSite(site)) passable[site.pos.x * 50 + site.pos.y] = 0;
-  if (room) for (const object of [...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS), ...room.find(FIND_DEPOSITS), ...room.find(FIND_HOSTILE_CREEPS)]) {
+  if (room) for (const object of [...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS), ...room.find(FIND_DEPOSITS), ...hostiles]) {
     passable[object.pos.x * 50 + object.pos.y] = 0;
   }
   const components = new Uint16Array(2500);
@@ -434,11 +434,10 @@ function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = f
   entryGraphs.set(key, result); return result;
 }
 
-function evaluateEntries(state: TowerDrainPairState, attacker: Creep, healer: Creep, room: Room) {
+function evaluateEntries(state: TowerDrainPairState, attacker: Creep, healer: Creep, room: Room, confirmTopology = false) {
   const direction = state.exitDirection!;
   const sourceName = state.retreatRoom!;
-  const target = entryRoomGraph(room.name, room, state.strictT3 === true);
-  const source = entryRoomGraph(sourceName, Game.rooms[sourceName]);
+  const target = entryRoomGraph(room.name, room, state.strictT3 === true, confirmTopology);
   const task = Memory.data?.war?.[room.name];
   const ignored = task && attacker.memory.configName?.startsWith(`${task.sourceRoom}:war:${task.targetRoom}:`) ? task.rebuildIgnoreStructureIds : undefined;
   const coreTypes: StructureConstant[] = [STRUCTURE_SPAWN, STRUCTURE_TOWER, STRUCTURE_STORAGE, STRUCTURE_TERMINAL, STRUCTURE_INVADER_CORE];
@@ -461,6 +460,11 @@ function evaluateEntries(state: TowerDrainPairState, attacker: Creep, healer: Cr
     const [dx, dy] = offsets[step];
     return [red, green].every(tile => openComponents.has(target.component({ x: tile.x + dx, y: tile.y + dy })));
   });
+  const currentOpen = attacker.room.name === room.name && healer.room.name === room.name
+    && (openComponents.has(target.component(attacker.pos)) && openComponents.has(target.component(healer.pos)) || pairOpen(attacker.pos, healer.pos));
+  // 静态复核只回答现有入口是否真的封死，不可据此选择新入口或放行移动。
+  if (confirmTopology) return { best: undefined, currentOpen };
+  const source = entryRoomGraph(sourceName, Game.rooms[sourceName]);
   const anchor = (member: Creep, entry: EntryTile | undefined): EntryTile | undefined => member.room.name === sourceName
     ? { x: Math.max(1, Math.min(48, member.pos.x)), y: Math.max(1, Math.min(48, member.pos.y)) }
     : entry && outsideTile(entry, direction, true);
@@ -487,8 +491,6 @@ function evaluateEntries(state: TowerDrainPairState, attacker: Creep, healer: Cr
     const bestPreferred = !!best && best.open && best.safe;
     if (!best || preferred && !bestPreferred || preferred === bestPreferred && score < best.score) best = candidate;
   }
-  const currentOpen = attacker.room.name === room.name && healer.room.name === room.name
-    && (openComponents.has(target.component(attacker.pos)) && openComponents.has(target.component(healer.pos)) || pairOpen(attacker.pos, healer.pos));
   return { best, currentOpen };
 }
 
@@ -805,7 +807,9 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
     // 只在旧入口附近检查死袋；各候选共享本次两房连通图，不逐入口运行寻路。
     if (range(attacker.pos, state.attackerEntry) <= 2 && range(healer.pos, state.healerEntry) <= 2) {
       const evaluation = readEntries();
-      if (!evaluation.currentOpen && evaluation.best?.open && evaluation.best.safe) {
+      // 远处移动中的维修工可能短暂截断单格通道。可持续承伤时，只有固定障碍也封死才换入口。
+      if (!evaluation.currentOpen && evaluation.best?.open && evaluation.best.safe
+        && (!strictT3 || !canSustain || !evaluateEntries(state, attacker, healer, room, true).currentOpen)) {
         state.reselectRequested = true;
         state.phase = "retreating";
         state.blocker = "entry_reselection_retreat";
