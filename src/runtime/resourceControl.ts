@@ -1,3 +1,4 @@
+import { powerProcessingNeed } from "@/runtime/powerProcessingPolicy";
 import { isDue } from "@/runtime/cadence";
 import { compactMarketOwnsExecution } from "@/runtime/market/liveState";
 import { compactMarketReadiness } from "@/runtime/market/live";
@@ -137,6 +138,7 @@ import {
   sortTransferTasksByPriority,
   inspectTaskSynthesisDemand,
   usesPhysicalTerminalHeadroom,
+  transferReceiverCapacity,
   syncTerminalFeedTasks,
 } from "@/runtime/resourceTerminalLogistics";
 import type {
@@ -2910,24 +2912,15 @@ function executeTransferTasks(
     }
 
     const opsNeed = getPowerCreepOpsShipmentNeed(task, getStock(receiver, task.resource));
-    if (opsNeed === 0) {
+    const powerNeed = powerProcessingNeed(task, getStock(receiver, task.resource));
+    if (opsNeed === 0 || powerNeed === 0) {
       cancelResourceTransferTask(task.id);
-      patchResourceTransferTask(task, { lastError: "automatic_ops_need_covered" });
+      patchResourceTransferTask(task, { lastError: powerNeed === 0 ? "automatic_power_need_covered" : "automatic_ops_need_covered" });
       syncResourceControlTransferTask(context, task);
       continue;
     }
     const usePhysicalTerminalHeadroom = usesPhysicalTerminalHeadroom(task, receiver);
-    const taskAvailableCapacity = usePhysicalTerminalHeadroom
-      ? context.receiverCapacityLedger.getTerminalAvailableAmount(
-          receiver.roomName,
-          task.resource,
-          task.id,
-        )
-      : context.receiverCapacityLedger.getAvailableAmount(
-          receiver.roomName,
-          task.resource,
-          task.id,
-        );
+    const taskAvailableCapacity = transferReceiverCapacity(task, receiver, context);
     const receiverCapacity = isCapacityRelief
       ? Math.min(
           taskAvailableCapacity,
@@ -2967,7 +2960,7 @@ function executeTransferTasks(
       task.remainingAmount,
       donor.transferBatchSize,
       receiverCapacity,
-      opsNeed ?? Infinity,
+      opsNeed ?? powerNeed ?? Infinity,
       task.resource === RESOURCE_ENERGY ? Infinity : getMovableResourceAmount(donor, task.resource, "terminal", capacityConfig, context, task.id),
       opsNeed !== undefined ? getTotalMovableResourceAmount(donor, RESOURCE_OPS, capacityConfig, context, task.id) : Infinity,
       synthesisDemand.status === "bounded" ? synthesisDemand.amount : Number.POSITIVE_INFINITY,

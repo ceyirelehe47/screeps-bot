@@ -40,6 +40,8 @@ declare global {
       enemyUsername: string;
       warSourceRoom: string;
       warCreatedAt: number;
+      reinforceFromHome?: boolean;
+      reliefCreatedAt?: number;
       lastSeenAt?: number;
       clearSince?: number;
       activatedAt?: number;

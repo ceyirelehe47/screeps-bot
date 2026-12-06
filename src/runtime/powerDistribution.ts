@@ -1,11 +1,12 @@
-import { collectResourceControlSnapshots, getResourceControlDonorAvailable, getResourceControlPlanningEnergyBudget } from "@/runtime/resourceControlReadModel";
+import { resolveCapacityConfig, collectResourceControlSnapshots, getResourceControlDonorAvailable, getResourceControlPlanningEnergyBudget } from "@/runtime/resourceControlReadModel";
 import { isDue } from "@/runtime/cadence";
 import { createAutomaticResourceTransferTask, createResourceTransferTaskAmountIndex, ensureResourceTransferTaskStore } from "@/runtime/logistics/resourceTransferTasks";
 import { getTerminalAmountOutsideMarketSaleExposure } from "@/runtime/marketSaleExposure";
+import { PROCESSING_RUNWAY_TICKS, PROCESSING_SHIPMENT, processingBudget, processingTarget } from "@/runtime/powerProcessingPolicy";
 import { resolveRoomConfig } from "@/runtime/resourceControlRoomConfig";
 import { runIsolatedRoutineRoomOperation } from "@/runtime/runtimeIsolation";
 
-export const PROCESSING_RUNWAY_TICKS = 1_000;
+export { PROCESSING_RUNWAY_TICKS };
 const MIN_BATCH = 100;
 const MAX_NEW_TASKS = 4;
 
@@ -33,6 +34,7 @@ export function runPowerDistribution(rooms: readonly Room[], processors: Readonl
   if (Memory.cfg?.resourceControl?.enabled === false) { diagnostic.status = "disabled"; return; }
   if (rooms.filter((room) => room.controller?.my && room.terminal).length < 2) { diagnostic.status = "insufficient_rooms"; return; }
   const index = createResourceTransferTaskAmountIndex();
+  const terminalFloor = resolveCapacityConfig().terminalPressureFreeCapacity;
   const capacityReserved = new Map<string, number>();
   const feeReserved = new Map<string, number>();
   for (const task of Object.values(ensureResourceTransferTaskStore())) {
@@ -45,19 +47,9 @@ export function runPowerDistribution(rooms: readonly Room[], processors: Readonl
     const candidate = runIsolatedRoutineRoomOperation("powerDistribution", room.name, () => {
       const terminal = room.terminal!;
       if (typeof terminal.isActive === "function" && !terminal.isActive()) return null;
-      const policy = resolveRoomConfig(room.name);
       const processor = processors.get(room.name);
-      let rate = 1;
-      for (const effect of processor?.effects ?? []) {
-        if (effect.effect !== PWR_OPERATE_POWER || effect.ticksRemaining <= 0) continue;
-        const value = POWER_INFO[PWR_OPERATE_POWER].effect;
-        const extra = Array.isArray(value) ? value[(effect.level ?? 1) - 1] : value;
-        if (typeof extra === "number") rate = Math.max(rate, 1 + extra);
-      }
-      // 本地加工需求由真实可消费能量决定；待外发的整笔能量不抹掉加工需求。
-      const budget = Math.max(0, (room.storage?.store.getUsedCapacity(RESOURCE_ENERGY) ?? 0) +
-        getTerminalAmountOutsideMarketSaleExposure(terminal, RESOURCE_ENERGY, room.name) - policy.energyFloor - policy.terminalEnergyReserve);
-      const target = processor ? Math.min(PROCESSING_RUNWAY_TICKS * rate, Math.floor(budget / POWER_SPAWN_ENERGY_RATIO)) : 0;
+      const budget = processingBudget(room);
+      const target = processor ? processingTarget(processor, budget) : 0;
       const stored = (room.storage?.store.getUsedCapacity(RESOURCE_POWER) ?? 0) + getTerminalAmountOutsideMarketSaleExposure(terminal, RESOURCE_POWER, room.name);
       const inProcessor = processor?.store.getUsedCapacity(RESOURCE_POWER) ?? 0;
       const outgoing = index.getOutgoing(room.name, RESOURCE_POWER);
@@ -66,9 +58,9 @@ export function runPowerDistribution(rooms: readonly Room[], processors: Readonl
       const physicalStock = (room.storage?.store.getUsedCapacity(RESOURCE_POWER) ?? 0) + terminal.store.getUsedCapacity(RESOURCE_POWER);
       const movable = Math.max(0, getResourceControlDonorAvailable(snapshot, RESOURCE_POWER) - outgoing);
       const surplus = Math.min(movable, Math.max(0, stored - Math.max(0, target - inProcessor) - outgoing - (processor ? 2 * MIN_BATCH : 0)));
-      const result = { room, surplus,
+      const result = { room, surplus, budget, processing: !!processor,
         deficit: Math.max(0, target - stored - inProcessor + outgoing - incoming),
-        capacity: Math.max(0, terminal.store.getFreeCapacity() - (capacityReserved.get(room.name) ?? 0)),
+        capacity: Math.max(0, terminal.store.getFreeCapacity() - terminalFloor - (capacityReserved.get(room.name) ?? 0)),
         feeEnergy: Math.max(0, getResourceControlPlanningEnergyBudget(room) - index.getOutgoing(room.name, RESOURCE_ENERGY) - (feeReserved.get(room.name) ?? 0)) };
       if (Object.keys(diagnostic.rooms).length < 32) diagnostic.rooms[room.name] = {
         stored, physicalStock, movable, target, incoming, outgoing, surplus, deficit: result.deficit, capacity: result.capacity,
@@ -84,7 +76,10 @@ export function runPowerDistribution(rooms: readonly Room[], processors: Readonl
   });
   const pairs = candidates.flatMap((source) => candidates.filter((target) => source !== target && target.deficit >= MIN_BATCH && source.surplus >= MIN_BATCH)
     .map((target) => ({ source, target, distance: Game.map.getRoomLinearDistance(source.room.name, target.room.name) })));
-  pairs.sort((a, b) => a.distance - b.distance || b.target.deficit - a.target.deficit || b.source.surplus - a.source.surplus
+  // 优先消化不能本地加工的积压，先喂有真实能量余量的处理房，同等条件再比较运费。
+  pairs.sort((a, b) => Number(a.source.processing) - Number(b.source.processing) ||
+    b.target.budget - a.target.budget || b.target.deficit - a.target.deficit ||
+    a.distance - b.distance || b.source.surplus - a.source.surplus
     || a.source.room.name.localeCompare(b.source.room.name) || a.target.room.name.localeCompare(b.target.room.name));
   let published = 0;
   for (const { source, target } of pairs) {
@@ -103,7 +98,7 @@ export function runPowerDistribution(rooms: readonly Room[], processors: Readonl
       const detail = diagnostic.rooms[source.room.name]; if (detail) detail.blocker = "fee";
       continue;
     }
-    const result = createAutomaticResourceTransferTask(source.room.name, target.room.name, RESOURCE_POWER, amount, "powerProcessing:nearby");
+    const result = createAutomaticResourceTransferTask(source.room.name, target.room.name, RESOURCE_POWER, amount, PROCESSING_SHIPMENT);
     if (typeof result === "string") continue;
     published++;
     diagnostic.published = published;

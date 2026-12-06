@@ -117,3 +117,35 @@ it("第三方换主立即退役，失去原目标身份后不自动重开", () =
   expect(Memory.runtime!.warGarrisons![target].blocker).toBe("target_changed");
   expect(Memory.data!.creepConfigs![key]).toBeUndefined();
 });
+
+it("远征首队仍在役时保持原队，确实用尽且见到原主才交接给邻房，后续可转驻军", () => {
+  Memory.cfg!.warGarrisons![target].reinforceFromHome = true;
+  const first = Memory.data!.war![target];
+  first.oneShot = true;
+  Game.rooms[target] = station(target, [structure(STRUCTURE_TOWER)]);
+  step(3);
+  expect(Memory.data!.war![target]).toBe(first);
+  Object.assign(first, { status: "failed", failReason: "generation_exhausted", assetsReleasedAt: Game.time });
+  delete Game.rooms[target]; step();
+  expect(Memory.data!.war![target]).toBe(first);
+  Game.rooms[target] = station(target, [structure(STRUCTURE_SPAWN)]); step();
+  const next = Memory.data!.war![target];
+  expect(next).toMatchObject({ sourceRoom: home, targetRoom: target, oneShot: false, routeRooms: [home, target],
+    squad: "t3Duo", tactic: "t3TowerDrainDuo", createdAt: Game.time });
+  expect(Memory.runtime!.warGarrisons![target].reliefCreatedAt).toBe(next.createdAt);
+  step(2); expect(Memory.data!.war![target]).toBe(next);
+  Game.rooms[target] = station(target); step(20);
+  expect(next.status).toBe("done");
+  expect(Memory.data!.creepConfigs![key].role).toBe("warGuard");
+});
+it("不会重开停止或无进展失败的清剿，也不会在换主后开新队", () => {
+  Memory.cfg!.warGarrisons![target].reinforceFromHome = true;
+  const first = Memory.data!.war![target];
+  Object.assign(first, { oneShot: true, status: "failed", failReason: "campaign_no_progress", assetsReleasedAt: Game.time });
+  Game.rooms[target] = station(target, [structure(STRUCTURE_SPAWN)]);
+  step(); expect(Memory.data!.war![target]).toBe(first);
+  first.failReason = "generation_exhausted";
+  Game.rooms[target].controller!.owner = { username: "third" }; step();
+  expect(Memory.data!.war![target]).toBe(first);
+  expect(Memory.runtime!.warGarrisons![target].blocker).toBe("target_changed");
+});

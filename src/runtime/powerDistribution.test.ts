@@ -93,4 +93,19 @@ describe("Power就近分发加工", () => {
     Memory.cfg!.resourceControl!.enabled = true; rooms[0].terminal!.store[RESOURCE_POWER] = 599;
     runPowerDistribution(rooms, processors); expect(tasks()).toHaveLength(0);
   });
+
+  it("优先把储备房积压发往能量充裕的加工房，不因距离先耗掉近房的配额", () => {
+    const donor = room("E1N1", 0, 30_000, false);
+    donor.storage!.store = createMockStore({ energy: 30_000, power: 1_000 }, 1_000_000);
+    const near = room("E2N1", 0, 175_000), rich = room("E6N1", 0, 280_000);
+    runPowerDistribution([donor, near, rich], processors);
+    expect(tasks()).toEqual([expect.objectContaining({ fromRoomName: donor.name, toRoomName: rich.name, amount: 1000 })]);
+  });
+  it("处理房终端保留安全空位，已有预留也从接收能力扣除", () => {
+    const donor = room("E1N1", 4_000), rich = room("E2N1", 0);
+    rich.terminal!.store = createMockStore({ energy: 30_000, H: 229_600 }, 300_000);
+    createAutomaticResourceTransferTask("E8N8", rich.name, RESOURCE_OXYGEN, 150, "supply");
+    runPowerDistribution([donor, rich], processors);
+    expect(tasks().find(t => t.resource === RESOURCE_POWER)?.amount).toBe(250);
+  });
 });

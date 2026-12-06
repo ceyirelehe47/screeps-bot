@@ -1,3 +1,4 @@
+import { isPowerProcessingShipment, powerProcessingNeed } from "@/runtime/powerProcessingPolicy";
 import { countCarrierCargo } from "@/runtime/carrierCargo";
 import { HUB_TARGET_COMPOUNDS, isHubOnlyReserveCompound } from "@/config/hub";
 import { isHealthyResourceTransferTaskReservation } from "@/runtime/logistics/resourceTransferTasks";
@@ -77,7 +78,8 @@ interface TerminalStagingBatch {
   transactionFee: number;
   dispatchClass?: CarrierTaskDispatchClass;
   productionDemandBounded?: boolean;
-  hubReclaim?: boolean;
+  // Hub 回收与加工单共享有界备货，须同时保留终端压力线。
+  reserveTerminalFloor?: boolean;
   productionResourceTransferTaskId?: string;
 }
 
@@ -643,9 +645,21 @@ export function isWarBoostShipment(task: ResourceTransferTask): boolean {
   );
 }
 
-/** 仅有现役 PC 且确有 OPS 缺口的专用补给可直达终端，不依赖 Storage 余量。 */
+/** 生产直达按终端剩余量记账，不重复占用仓库空间。 */
+export function transferReceiverCapacity(task: ResourceTransferTask, receiver: ResourceControlSnapshot,
+  context: ResourceControlTransferContext): number {
+  const ledger = context.receiverCapacityLedger;
+  if (isPowerProcessingShipment(task)) {
+    const space = ledger.getAvailability(receiver.roomName, task.resource, task.id);
+    return Math.min(space.terminalTotalRemaining, space.terminalResourceRemaining);
+  }
+  return usesPhysicalTerminalHeadroom(task, receiver)
+    ? ledger.getTerminalAvailableAmount(receiver.roomName, task.resource, task.id)
+    : ledger.getAvailableAmount(receiver.roomName, task.resource, task.id);
+}
+
 export function usesPhysicalTerminalHeadroom(task: ResourceTransferTask, receiver: ResourceControlSnapshot): boolean {
-  return isWarBoostShipment(task) || (getPowerCreepOpsShipmentNeed(task, getStock(receiver, task.resource)) ?? 0) > 0;
+  return isPowerProcessingShipment(task) || isWarBoostShipment(task) || (getPowerCreepOpsShipmentNeed(task, getStock(receiver, task.resource)) ?? 0) > 0;
 }
 
 export function inspectTaskSynthesisDemand(
@@ -1603,6 +1617,10 @@ function getRequiredTerminalStagingFeedAmount(
   };
 }
 
+function isBoundedStockTransfer(task: ResourceTransferTask): boolean {
+  return isHubReclaimStaging(task) || isPowerProcessingShipment(task);
+}
+
 interface TerminalStagingAssessment {
   affordableAmount: number;
   suppressedReason?: TerminalStagingSuppressionReason;
@@ -1621,7 +1639,8 @@ function assessTransferTaskStagingBatch(
     return { affordableAmount: 0, suppressedReason: "source_inventory" };
   }
   if (synthesisDemand.status === "bounded") maximumAmount = Math.min(maximumAmount, synthesisDemand.amount);
-  maximumAmount = Math.min(maximumAmount, getPowerCreepOpsShipmentNeed(task, getStock(receiver, task.resource)) ?? Infinity);
+  maximumAmount = Math.min(maximumAmount, getPowerCreepOpsShipmentNeed(task, getStock(receiver, task.resource)) ??
+    powerProcessingNeed(task, getStock(receiver, task.resource)) ?? Infinity);
   if (maximumAmount <= 0) {
     return { affordableAmount: 0, suppressedReason: "source_depleted" };
   }
@@ -1638,18 +1657,7 @@ function assessTransferTaskStagingBatch(
   if (sourceSafeAmount <= 0) {
     return { affordableAmount: 0, suppressedReason: "source_inventory" };
   }
-  const usePhysicalTerminalHeadroom = usesPhysicalTerminalHeadroom(task, receiver);
-  const receiverAllowance = usePhysicalTerminalHeadroom
-    ? context.receiverCapacityLedger.getTerminalAvailableAmount(
-        receiver.roomName,
-        task.resource,
-        task.id,
-      )
-    : context.receiverCapacityLedger.getAvailableAmount(
-        receiver.roomName,
-        task.resource,
-        task.id,
-      );
+  const receiverAllowance = transferReceiverCapacity(task, receiver, context);
   if (receiverAllowance <= 0) {
     return { affordableAmount: 0, suppressedReason: "receiver_capacity" };
   }
@@ -1691,9 +1699,9 @@ function assessTransferTaskStagingBatch(
     capacityConfig,
   );
   const productionFeedCapacity = resolveSynthesisStagingFeedCapacity(
-    feedCapacity, isHubReclaimStaging(task) ? Math.max(0, source.terminalFreeCapacity - capacityConfig.terminalPressureFreeCapacity) : source.terminalFreeCapacity,
+    feedCapacity, isBoundedStockTransfer(task) ? Math.max(0, source.terminalFreeCapacity - capacityConfig.terminalPressureFreeCapacity) : source.terminalFreeCapacity,
     getLocalCarrierDestinationCommittedAmount(source.terminal.id),
-    synthesisDemand.status === "bounded" || isHubReclaimStaging(task),
+    synthesisDemand.status === "bounded" || isBoundedStockTransfer(task),
   );
   const getSuppressionReason = (
     amount: number,
@@ -1730,7 +1738,7 @@ function assessTransferTaskStagingBatch(
     }
     const actionBoundFeedCapacity =
       task.resource !== RESOURCE_ENERGY && requiredFeed.resource === 0
-        ? synthesisDemand.status === "bounded"
+        ? synthesisDemand.status === "bounded" || isPowerProcessingShipment(task)
           ? productionFeedCapacity
           : Math.max(feedCapacity, source.terminalFreeCapacity)
         : productionFeedCapacity;
@@ -1803,7 +1811,7 @@ function reserveTransferTaskStagingBatch(
       resource: task.resource,
       amount: reservedAmount,
       ...(inspectTaskSynthesisDemand(task, context).status === "bounded" ? { productionDemandBounded: true, productionResourceTransferTaskId: task.id } : {}),
-      ...(isHubReclaimStaging(task) ? { hubReclaim: true, productionResourceTransferTaskId: task.id } : {}),
+      ...(isBoundedStockTransfer(task) ? { reserveTerminalFloor: true, productionResourceTransferTaskId: task.id } : {}),
       transactionFee: Game.market.calcTransactionCost(
         reservedAmount,
         source.roomName,
@@ -2440,9 +2448,9 @@ export function syncTerminalFeedTasks(
       ? Math.min(snapshot.terminalFreeCapacity, marketCargoOutstanding)
       : 0;
     const productionFeedCapacity = resolveSynthesisStagingFeedCapacity(
-      safeFeedCapacity, stagingBatch?.hubReclaim ? Math.max(0, snapshot.terminalFreeCapacity - capacityConfig.terminalPressureFreeCapacity) : snapshot.terminalFreeCapacity,
+      safeFeedCapacity, stagingBatch?.reserveTerminalFloor ? Math.max(0, snapshot.terminalFreeCapacity - capacityConfig.terminalPressureFreeCapacity) : snapshot.terminalFreeCapacity,
       getLocalCarrierDestinationCommittedAmount(snapshot.terminal.id),
-      stagingBatch?.productionDemandBounded === true || stagingBatch?.hubReclaim === true,
+      stagingBatch?.productionDemandBounded === true || stagingBatch?.reserveTerminalFloor === true,
       stagingFeedRequirement?.total,
     );
     let feedCapacity = Math.max(productionFeedCapacity, marketCargoFeedCapacity);

@@ -13,6 +13,7 @@ declare global {
       enemyUsername: string;
       warSourceRoom: string;
       warCreatedAt: number;
+      reinforceFromHome?: boolean;
     }>;
     /** 清剿全部完成后，由共用Observer周期复查指定对手的重建。 */
     warRebuildWatch?: Record<string, {

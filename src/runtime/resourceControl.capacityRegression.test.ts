@@ -425,6 +425,44 @@ describe("resource control live-like capacity recovery", () => {
     };
   });
 
+  function processingPair(free: number, enabled = true) {
+    const source = createMutableRoom("W1N57", { energy: 30_000, power: 24_751 }, { energy: 28_000, X: 272_000 - free });
+    const receiver = createMutableRoom("E7N57", { energy: 275_000, H: 665_000 }, { energy: 25_000, U: 195_000 });
+    const processor = { structureType: STRUCTURE_POWER_SPAWN, isActive: () => enabled, store: createMutableStore(5100, {}) };
+    receiver.find = ((k: FindConstant) => k === FIND_MY_STRUCTURES ? [processor] : []) as unknown as Room["find"];
+    Game.rooms = { [source.name]: source, [receiver.name]: receiver };
+    Game.flags = {};
+    Game.time = cadenceTick(1);
+    const result = createAutomaticResourceTransferTask(source.name, receiver.name, RESOURCE_POWER, 1000, "powerProcessing:nearby");
+    if (typeof result === "string") throw new Error(result);
+    Game.time = cadenceTick(10);
+    return { source, receiver, task: result.task };
+  }
+
+  it("加工单仅用发送端压力线上方的260空位备货，可直达仓库承压但能加工的终端", () => {
+    const { source, receiver, task } = processingPair(40_260);
+    runResourceControl();
+    const feed = Object.values(getCarrierTasksByRoom(source.name)).find(t => t.type === "terminal_feed" && t.steps[0].resource === RESOURCE_POWER);
+    expect(feed?.steps[0]).toMatchObject({ amount: 260, boundResourceTransferTaskId: task.id });
+    executeTerminalFeedTasks(source);
+    expect(source.terminal!.store.getFreeCapacity()).toBeGreaterThanOrEqual(40_000);
+    Game.time += 10; resetRuntimeServices(); runResourceControl();
+    expect(receiver.terminal!.store.getUsedCapacity(RESOURCE_POWER)).toBe(260);
+    expect(task.remainingAmount).toBe(740);
+  });
+  it("加工端停机时撤单，不能靠旧加工单占用仓库之外的空间", () => {
+    const { source, task } = processingPair(40_260, false);
+    runResourceControl();
+    expect(task.status).toBe("cancelled");
+    expect(source.terminal!.send).not.toHaveBeenCalled();
+  });
+  it("发送端恰好在终端压力线时不再装货", () => {
+    const { source } = processingPair(40_000);
+    runResourceControl();
+    expect(Object.values(getCarrierTasksByRoom(source.name)).flatMap(t => [...t.steps])
+      .some(s => s.toKind === "terminal" && s.resource === RESOURCE_POWER)).toBe(false);
+  });
+
   function createOutgoingEnergyReliefScenario() {
     const pressureRoom = createMutableRoom(
       "E3N59",

@@ -1,3 +1,4 @@
+import { startWarRoom } from "./api";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { requestCombatObservation } from "@/runtime/powerBankObserver";
 import { retireCreep } from "@/runtime/retirement";
@@ -24,7 +25,8 @@ function recall(state: State, target: string): void {
 
 function matches(state: State, order: Order): boolean {
   return state.sourceRoom === order.sourceRoom && state.enemyUsername === order.enemyUsername &&
-    state.warSourceRoom === order.warSourceRoom && state.warCreatedAt === order.warCreatedAt;
+    state.warSourceRoom === order.warSourceRoom && state.warCreatedAt === order.warCreatedAt &&
+    state.reinforceFromHome === order.reinforceFromHome;
 }
 
 // 残墙、空 rampart 和民用重建者交给驻军。功能建筑或武装尚在时不撤主力。
@@ -50,11 +52,16 @@ function closeCampaign(task: WarTask, failed: boolean): void {
 function update(target: string, state: State, task?: WarTask): void {
   const home = Game.rooms[state.sourceRoom];
   const room = Game.rooms[target];
-  const bound = task && task.targetRoom === target && task.sourceRoom === state.warSourceRoom &&
-    task.createdAt === state.warCreatedAt && task.reason === "manual" && !isPatrolTask(task);
+  const expectedSource = state.reliefCreatedAt === undefined ? state.warSourceRoom : state.sourceRoom;
+  const bound = task && task.targetRoom === target && task.sourceRoom === expectedSource &&
+    task.createdAt === (state.reliefCreatedAt ?? state.warCreatedAt) && task.reason === "manual" && !isPatrolTask(task);
+  // 只交接明确指定且已用尽的远征首队。手动停止、普通失败和第二次失败均不重启。
+  const needsRelief = bound && state.reinforceFromHome && state.reliefCreatedAt === undefined &&
+    state.sourceRoom !== state.warSourceRoom && task.oneShot && task.status === "failed" &&
+    task.failReason === "generation_exhausted" && task.assetsReleasedAt !== undefined;
   const active = state.activatedAt !== undefined;
   if (state.blocker === "target_changed") return;
-  if (!active && (!bound || task.status === "failed")) {
+  if (!active && (!bound || (task.status === "failed" && !needsRelief))) {
     delete state.clearSince;
     state.blocker = task?.status === "failed" ? "clear_failed" : "campaign_mismatch";
     return;
@@ -96,6 +103,15 @@ function update(target: string, state: State, task?: WarTask): void {
     if (!cleared(room, structures)) {
       delete state.clearSince;
       state.blocker = "clearing";
+      if (needsRelief && owner === state.enemyUsername && !controller.safeMode) {
+        // 进入正常战役流程；储备、防御和实验室准入仍由原生产调度检查。
+        const next = startWarRoom(target, state.sourceRoom, {
+          routeRooms: [state.sourceRoom, target], squad: "t3Duo", boostTier: "t3",
+          tactic: "t3TowerDrainDuo", oneShot: false,
+        });
+        if (typeof next !== "string") state.reliefCreatedAt = next.createdAt;
+        else state.blocker = "relief_rejected";
+      }
       return;
     }
     state.clearSince ??= Game.time;
@@ -132,7 +148,7 @@ export function runWarGarrisons(store: Record<string, WarTask>): void {
     if (!/^[WE]\d+[NS]\d+$/.test(target) || !order?.enemyUsername ||
         !Number.isSafeInteger(order.warCreatedAt) || order.warCreatedAt > Game.time) continue;
     const state = states[target] ??= { sourceRoom: order.sourceRoom, enemyUsername: order.enemyUsername,
-      warSourceRoom: order.warSourceRoom, warCreatedAt: order.warCreatedAt };
+      warSourceRoom: order.warSourceRoom, warCreatedAt: order.warCreatedAt, reinforceFromHome: order.reinforceFromHome };
     update(target, state, store[target]);
   }
 }
