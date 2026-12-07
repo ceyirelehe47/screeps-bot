@@ -166,7 +166,7 @@ it("双人队确实用尽后围城排队，旧巡逻不能接管，只有指定�
   expect(queued).toMatchObject({squad:"siege",oneShot:false,sourceRoom:order.warSourceRoom,siegeAfter:prior});
   queued.sharedSquadWatchId = "watch";
   const state = Memory.runtime!.warGarrisons!;
-  expect(state[target].siegeCreatedAt).toBe(queued.createdAt);
+  expect(state[target].reliefCreatedAt).toBe(queued.createdAt);
   state[other] = {...order,warCreatedAt:79,activatedAt:Game.time};
   const tick = () => { Game.time++; reset(); admitWarTasks(Memory.data!.war!); };
   tick();

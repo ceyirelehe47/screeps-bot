@@ -44,15 +44,16 @@ function closeCampaign(task: WarTask, failed: boolean): void {
 function update(target: string, state: State, task?: WarTask): void {
   const home = Game.rooms[state.sourceRoom];
   const room = Game.rooms[target];
-  const expectedSource = state.reliefCreatedAt === undefined ? state.warSourceRoom : state.sourceRoom;
+  // 同一凭证只允许接班一次。仅显式指定邻房续兵时才切换来源，后续围城保留原来源。
+  const expectedSource = state.reliefCreatedAt !== undefined && state.reinforceFromHome ? state.sourceRoom : state.warSourceRoom;
   const bound = task && task.targetRoom === target && task.sourceRoom === expectedSource &&
-    task.createdAt === (state.siegeCreatedAt ?? state.reliefCreatedAt ?? state.warCreatedAt) && task.reason === "manual" && !isPatrolTask(task);
+    task.createdAt === (state.reliefCreatedAt ?? state.warCreatedAt) && task.reason === "manual" && !isPatrolTask(task);
   // 只交接明确指定且已用尽的远征首队。手动停止、普通失败和第二次失败均不重启。
   const needsRelief = bound && state.reinforceFromHome && state.reliefCreatedAt === undefined &&
     state.sourceRoom !== state.warSourceRoom && task.oneShot && task.status === "failed" &&
     task.failReason === "generation_exhausted" && task.assetsReleasedAt !== undefined;
   const nextSiege = bound && task.siegeAfter && task.siegeAfter.targetRoom !== target &&
-    state.siegeCreatedAt === undefined && !state.reinforceFromHome && task.oneShot &&
+    state.reliefCreatedAt === undefined && !state.reinforceFromHome && task.oneShot &&
     task.status === "failed" && task.failReason === "generation_exhausted" && task.assetsReleasedAt !== undefined;
   const active = state.activatedAt !== undefined;
   if (state.blocker === "target_changed") return;
@@ -104,7 +105,7 @@ function update(target: string, state: State, task?: WarTask): void {
           routeRooms: task.routeRooms, squad: "siege", oneShot: false,
         });
         if (typeof next !== "string") {
-          state.siegeCreatedAt = next.createdAt;
+          state.reliefCreatedAt = next.createdAt;
           Memory.data!.war![target].siegeAfter = task.siegeAfter;
         } else state.blocker = "relief_rejected";
       }

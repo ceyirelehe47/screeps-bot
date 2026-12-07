@@ -15,7 +15,7 @@ export function admitWarTasks(store: Record<string, WarTask>): void {
       const guard = Memory.runtime?.warGarrisons?.[prior.targetRoom];
       const here = Memory.runtime?.warGarrisons?.[task.targetRoom];
       if (!guard || guard.warCreatedAt !== prior.createdAt || guard.activatedAt === undefined || guard.blocker ||
-          guard.warSourceRoom !== task.sourceRoom || here?.siegeCreatedAt !== task.createdAt ||
+          guard.warSourceRoom !== task.sourceRoom || here?.reliefCreatedAt !== task.createdAt ||
           here.enemyUsername !== guard.enemyUsername || here.blocker !== "clearing" ||
           Game.rooms[task.targetRoom]?.controller?.owner?.username !== here.enemyUsername ||
           Game.rooms[task.targetRoom]?.controller?.safeMode) {

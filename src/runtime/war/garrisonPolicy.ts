@@ -3,7 +3,7 @@ import type { WarTask } from "./store";
 export function hasGarrison(task: WarTask): boolean {
   const state = Memory.runtime?.warGarrisons?.[task.targetRoom];
   return !!state && state.warSourceRoom === task.sourceRoom &&
-    (state.siegeCreatedAt ?? state.warCreatedAt) === task.createdAt && task.reason === "manual";
+    (state.reliefCreatedAt ?? state.warCreatedAt) === task.createdAt && task.reason === "manual";
 }
 
 export function isGarrisonBlocker(s: Structure): boolean {

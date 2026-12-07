@@ -42,7 +42,6 @@ declare global {
       warCreatedAt: number;
       reinforceFromHome?: boolean;
       reliefCreatedAt?: number;
-      siegeCreatedAt?: number;
       lastSeenAt?: number;
       clearSince?: number;
       activatedAt?: number;
