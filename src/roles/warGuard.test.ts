@@ -6,6 +6,8 @@ import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { retireCreep } from "@/runtime/retirement";
 import { MockPos } from "@mock/powerBank";
 import { warGuardRole } from "./warGuard";
+import { moveOffExit } from "@/movement/traffic";
+jest.mock("@/movement/traffic", () => ({ ...jest.requireActual("@/movement/traffic"), moveOffExit: jest.fn() }));
 
 const target = "E2N54", home = "E3N54", enemy = "TooAngel";
 const order = { sourceRoom: home, enemyUsername: enemy, warSourceRoom: "E4N58", warCreatedAt: 100 };
@@ -67,22 +69,32 @@ it("控制器换主或指令撤销立刻停止接战并回收", () => {
 it("经指定中转房抵达目标，最后一段仍选择连通控制器的入口", () => {
   const guard = setup();
   const viaRoom = "E3N55";
-  Memory.cfg!.warGarrisons![target] = { ...order, viaRoom };
-  Memory.runtime!.warGarrisons![target].viaRoom = viaRoom;
-  guard.room = Game.rooms[home];
-  guard.pos = new MockPos(18, 18, home) as unknown as RoomPosition;
-  role.target(guard);
-  expect(moveToTargetRoom).toHaveBeenCalledWith(guard, viaRoom, undefined, expect.objectContaining({ routePurpose: "combat" }));
-  expect(searchRoomPath).not.toHaveBeenCalled();
-  guard.room = { name: viaRoom } as Room;
-  guard.pos = new MockPos(15, 20, viaRoom) as unknown as RoomPosition;
-  const exit = new MockPos(0, 21, viaRoom);
-  (searchRoomPath as jest.Mock).mockReturnValueOnce({ incomplete: false, path: [exit, new MockPos(49, 21, target)] });
-  role.target(guard);
-  expect(moveToTarget).toHaveBeenCalledWith(guard, exit, 0, expect.anything());
-  guard.pos = exit as unknown as RoomPosition;
-  role.target(guard);
-  expect(moveToTargetRoom).toHaveBeenLastCalledWith(guard, target, undefined, expect.anything());
+  const map = Game.map;
+  Game.map = { ...map, describeExits: () => ({ [LEFT]: target, [RIGHT]: home }) } as GameMap;
+  try {
+    Memory.cfg!.warGarrisons![target] = { ...order, viaRoom };
+    Memory.runtime!.warGarrisons![target].viaRoom = viaRoom;
+    guard.room = Game.rooms[home];
+    guard.pos = new MockPos(18, 18, home) as unknown as RoomPosition;
+    role.target(guard);
+    expect(moveToTargetRoom).toHaveBeenCalledWith(guard, viaRoom, undefined, expect.objectContaining({ routePurpose: "combat" }));
+    expect(searchRoomPath).not.toHaveBeenCalled();
+    guard.room = { name: viaRoom } as Room;
+    guard.pos = new MockPos(49, 16, viaRoom) as unknown as RoomPosition;
+    role.target(guard);
+    expect(moveOffExit).toHaveBeenCalledWith(guard);
+    expect(searchRoomPath).not.toHaveBeenCalled();
+    guard.pos = new MockPos(15, 20, viaRoom) as unknown as RoomPosition;
+    const exit = new MockPos(0, 21, viaRoom);
+    (searchRoomPath as jest.Mock).mockReturnValueOnce({ incomplete: false, path: [exit, new MockPos(49, 21, target)] });
+    role.target(guard);
+    expect(searchRoomPath).toHaveBeenCalledWith(guard.pos, Game.rooms[target].controller!.pos,
+      expect.objectContaining({ restrictToEndpoints: true, maxRooms: 2 }), "execution");
+    expect(moveToTarget).toHaveBeenCalledWith(guard, exit, 0, expect.anything());
+    guard.pos = exit as unknown as RoomPosition;
+    role.target(guard);
+    expect(moveToTargetRoom).toHaveBeenLastCalledWith(guard, target, undefined, expect.anything());
+  } finally { Game.map = map; }
 });
 
 const structure = (type: StructureConstant, x:number, owner = enemy) => ({

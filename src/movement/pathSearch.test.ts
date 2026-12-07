@@ -1,8 +1,27 @@
 import { MAX_TICK_PATH_SEARCH_OPS, resetPathSearchBudgetForTest, searchMovementPath, searchPlanningPath } from "@/movement/pathSearch";
 import { resolveMoveProfile } from "@/movement/moveProfile";
-import { MockRoomPosition, setupPathFinderGlobal } from "@mock/movement";
+import { MockRoomPosition, setDefaultMapMocks, setupPathFinderGlobal } from "@mock/movement";
+import { searchRoomPath } from "@/movement/roomPath";
 
 beforeEach(() => { Game.time++; resetPathSearchBudgetForTest(); setupPathFinderGlobal(); });
+
+it("最后一跳只访问中转房和驻军目标，起点贴边也不回母房取矩阵", () => {
+  const map = Game.map;
+  setDefaultMapMocks();
+  try {
+    const origin = new MockRoomPosition(48,16,"W2N57") as unknown as RoomPosition;
+    const target = new MockRoomPosition(31,38,"W2N58") as unknown as RoomPosition;
+    jest.mocked(PathFinder.search).mockImplementationOnce((_from, _to, opts) => {
+      expect(opts!.roomCallback!("W1N57")).toBe(false);
+      expect(opts!.roomCallback!("W2N56")).toBe(false);
+      expect(opts!.roomCallback!("W2N57")).not.toBe(false);
+      expect(opts!.roomCallback!("W2N58")).not.toBe(false);
+      expect(opts).not.toHaveProperty("restrictToEndpoints");
+      return { path: [target], incomplete: false, cost: 10, ops: 25 };
+    });
+    expect(searchRoomPath(origin,target,{ maxRooms:2, restrictToEndpoints:true }, "execution").incomplete).toBe(false);
+  } finally { Game.map = map; }
+});
 
 it("完整性和 maxOps 独立，profile 的完整路径不会隐式扩大自定义上限", () => {
   expect(resolveMoveProfile({ completeness: "complete" }).maxOps).toBe(8000);

@@ -6,7 +6,7 @@ import { isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
 import { retireCreep } from "@/runtime/retirement";
 import type { RoleFactory } from "@/types/system";
 
-// 外墙可能只打通了一个入口。从母房到控制器验证整段可达性，再交给现有移动层。
+// 外墙可能只打通了一个入口。从最后一间中转房到控制器验证可达性。
 const openings = new Map<string, { exit: RoomPosition; until: number }>();
 function approach(creep: Creep, home: string, target: string, controller?: StructureController): void {
   if (creep.room.name === home) {
@@ -14,7 +14,10 @@ function approach(creep: Creep, home: string, target: string, controller?: Struc
     let gate = openings.get(key);
     if (!gate || gate.until < Game.time) {
       if (!controller) return;
-      const route = searchRoomPath(creep.pos, controller.pos, { range: 3, maxRooms: 2, maxOps: 5000 });
+      // 限制实际房间集合，避免起点在边缘时母房占用最后一段的搜索名额。
+      const route = searchRoomPath(creep.pos, controller.pos, {
+        range: 3, maxRooms: 2, maxOps: 5000, restrictToEndpoints: true,
+      }, "execution");
       if (route.incomplete) return;
       const next = route.path.findIndex(p => p.roomName === target);
       if (next < 0) return;
@@ -54,7 +57,8 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
       const ingress = state.viaRoom ?? home;
       if (state.viaRoom && creep.room.name !== ingress) {
         moveToTargetRoom(creep, ingress, undefined, { routePurpose: "combat", reusePath: 10 });
-      } else if (state.viaRoom && isExitTile(creep.pos) && !room?.controller) {
+      } else if (state.viaRoom && isExitTile(creep.pos) && !onTargetExit(creep.pos, target)) {
+        // 新到中转房先离开来路，目标已有视野也不能在来路等待寻路。
         moveOffExit(creep);
       } else {
         approach(creep, ingress, target, room?.controller);
@@ -102,3 +106,9 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
     return false;
   },
 });
+
+function onTargetExit(pos: RoomPosition, target: string): boolean {
+  const exits = Game.map.describeExits(pos.roomName);
+  return (pos.x === 0 && exits?.[LEFT] === target) || (pos.x === 49 && exits?.[RIGHT] === target) ||
+    (pos.y === 0 && exits?.[TOP] === target) || (pos.y === 49 && exits?.[BOTTOM] === target);
+}
