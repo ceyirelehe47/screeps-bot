@@ -85,8 +85,13 @@ export function enterSiegeRoom(room: Room, group: Creep[], task: WarTask, wing: 
   const gate = at(2,0);
   const barrier = room.lookForAt(LOOK_STRUCTURES, gate.x, gate.y).find(s => !isWalkableStructure(s));
   const queue = group.filter(c => depthOf(entry,c.pos) < 2).sort((a,b) => index(a) - index(b));
-  const end = (c: Creep) => at(index(c) < 2 ? 4 : 3, index(c) % 2);
   const along = (c: Creep) => (entry.side === FIND_EXIT_LEFT || entry.side === FIND_EXIT_RIGHT ? c.pos.y : c.pos.x) - entry.lane;
+  // 迟到或错位时先到的成员先填最里面两格，避免后到的同列队友堵在单格缺口。
+  const entered = group.filter(c => depthOf(entry,c.pos) >= 2).sort((a,b) =>
+    depthOf(entry,b.pos) - depthOf(entry,a.pos) || along(a) - along(b));
+  const order = [...entered,...queue];
+  const rank = (c: Creep) => order.indexOf(c);
+  const end = (c: Creep) => at(rank(c) < 2 ? 4 : 3, rank(c) % 2);
   const occupied = (i: number) => {
     const p = at(1,i);
     return room.lookForAt(LOOK_CREEPS,p.x,p.y).length || room.lookForAt(LOOK_POWER_CREEPS,p.x,p.y).length;
@@ -115,14 +120,21 @@ export function enterSiegeRoom(room: Room, group: Creep[], task: WarTask, wing: 
     else if (depth === 1) {
       const i = queue.indexOf(c);
       go(c, !i && c.pos.isNearTo(new RoomPosition(gate.x,gate.y,room.name)) ? gate : at(1,Math.max(0,i-1)));
-    } else if (depth === 2) go(c, at(3,index(c)%2));
+    } else if (depth === 2) go(c, at(3,rank(c)%2));
     else go(c, end(c));
   }
   if (group.length && group.every(c => c.pos.x === end(c).x && c.pos.y === end(c).y)) {
     const cells = [at(4,0),at(4,1),at(3,0),at(3,1)];
     const x = Math.min(...cells.map(p => p.x)), y = Math.min(...cells.map(p => p.y));
     (task.siegeAnchors ??= {})[wing] = {x,y};
-    (task.siegeFormationOrder ??= {})[wing] = cells.map(p => 2 * (p.y-y) + (p.x === x ? 1 : 0));
+    const slots = Array.from({length:4}, (_,i) => i);
+    const missing = slots.filter(i => !group.some(c => index(c) === i));
+    const layout: number[] = [];
+    cells.forEach((p,i) => {
+      const combatSlot = order[i] ? index(order[i]) : missing[i-order.length];
+      layout[combatSlot] = 2 * (p.y-y) + (p.x === x ? 1 : 0);
+    });
+    (task.siegeFormationOrder ??= {})[wing] = layout;
   }
   return barrier;
 }

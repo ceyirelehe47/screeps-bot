@@ -95,3 +95,22 @@ it("治疗偏到边界且指定格被占时斜进唯一空格，已在内侧成�
   expect(group[1].move).not.toHaveBeenCalled();
   expect(group[1].moveTo).not.toHaveBeenCalled();
 });
+
+it("后一翼的 6 号先过缺口时继续向里让路，4 号从相邻列跟进", () => {
+  const group = members(target,48);
+  const room = {name:target,lookForAt:()=>[]} as unknown as Room;
+  const points = [[47,6],[48,6],[46,6],[48,7]];
+  group.forEach((c,i) => {
+    Object.assign(c,{room,pos:new MockPos(points[i][0],points[i][1],target)});
+    c.memory._siegeSlot=i+4;
+  });
+  const campaign = task();
+  enterSiegeRoom(room,group,campaign,1,entry);
+  expect(group[2].move).toHaveBeenCalledWith(LEFT);
+  expect(group[0].move).toHaveBeenCalledWith(BOTTOM_LEFT);
+  expect(group[1].move).toHaveBeenCalledWith(LEFT);
+  expect(group[3].move).toHaveBeenCalledWith(TOP);
+  [[45,7],[46,6],[45,6],[46,7]].forEach(([x,y],i)=>Object.assign(group[i],{pos:new MockPos(x,y,target)}));
+  enterSiegeRoom(room,group,campaign,1,entry);
+  expect(campaign.siegeFormationOrder?.[1]).toEqual([3,0,1,2]);
+});

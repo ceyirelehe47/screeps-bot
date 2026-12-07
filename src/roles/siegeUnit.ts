@@ -7,6 +7,17 @@ import { runSiegeFormation, runSiegeRelief, siegeMusterPosition, siegeSlot } fro
 
 const travel = { profile: "combat", routePurpose: "combat", reusePath: 4, ignoreCreeps: false } as const;
 
+/** 仅派最近的一人处理确实有重建能力的工地。无人施工的空图纸不应把整队从清场目标拉走。 */
+export function siegeSiteResponder(room: Room, site: ConstructionSite, taskId: string | undefined): Creep | undefined {
+  if (!site.progress && !room.find(FIND_HOSTILE_CREEPS).some(c => c.getActiveBodyparts(WORK) > 0)) return;
+  const activeSpawn = room.find(FIND_HOSTILE_SPAWNS).length > 0;
+  return room.find(FIND_MY_CREEPS).filter(c =>
+    c.memory.role === "siegeUnit" && c.memory.roleArgs?.[2] === taskId &&
+    c.memory._siegeSlot !== undefined && !c.memory._warDetached && !c.memory._warQueued &&
+    c.getActiveBodyparts(WORK) > 0 && (!activeSpawn || c.pos.isNearTo(site.pos)))
+    .sort((a,b) => a.pos.getRangeTo(site.pos) - b.pos.getRangeTo(site.pos) || siegeSlot(a) - siegeSlot(b))[0];
+}
+
 function runSiegeUnit(creep: Creep, target: string, route: string): boolean {
   const task = Memory.data?.war?.[target];
   if (
@@ -24,14 +35,15 @@ function runSiegeUnit(creep: Creep, target: string, route: string): boolean {
       return false;
     }
     runSiegeFormation(creep, task);
-    // 被拆的 Spawn 会重开工。碰到可踩掉的工地时只借一步，最后一座消失后持续清场。
+    // 有掩体的工地不能直接踩掉，医疗兵不离队追工地。
     const sites = creep.room.find(FIND_HOSTILE_CONSTRUCTION_SITES).filter(s => s.structureType === STRUCTURE_SPAWN &&
       !creep.room.lookForAt(LOOK_STRUCTURES, s.pos).some(p => p.structureType === STRUCTURE_RAMPART));
-    if (sites.length && !creep.fatigue) {
+    if (sites.length && !creep.fatigue && creep.getActiveBodyparts(WORK)) {
       const site = creep.pos.findClosestByRange(sites);
-      if (site && creep.pos.isNearTo(site)) creep.move(creep.pos.getDirectionTo(site));
-      else if (site && !creep.room.find(FIND_HOSTILE_SPAWNS).length && creep.getActiveBodyparts(WORK))
-        moveToTarget(creep, site, 0, { ...travel, maxRooms: 1 });
+      if (site && siegeSiteResponder(creep.room, site, creep.memory.roleArgs?.[2]) === creep) {
+        if (creep.pos.isNearTo(site)) creep.move(creep.pos.getDirectionTo(site));
+        else moveToTarget(creep, site, 0, { ...travel, maxRooms: 1 });
+      }
     }
     return false;
   }

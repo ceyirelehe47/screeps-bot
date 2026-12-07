@@ -3,7 +3,7 @@ import { shouldUseSiege, limitReinforcementBoosts, needsSiegeSuccessor, refreshS
 import type { WarTask } from "./store";
 import { getBoostPartType } from "../boostParts";
 import { reinforcementBody, assembleSiegeWings, SIEGE_BODIES, SIEGE_BOOSTS, SIEGE_SLOTS } from "./siegeRoster";
-import { siegeUnitRole } from "@/roles/siegeUnit";
+import { siegeSiteResponder, siegeUnitRole } from "@/roles/siegeUnit";
 import { createMockStore, MockPos } from "@mock/powerBank";
 
 const order: WarTask = {
@@ -187,4 +187,22 @@ it("集结房出现两名重装远程兵时自动换线，手填路线保持约�
     expect(task.siegeStagingRoom).toBe(flank);
     expect(task.siegeAvoidUntil?.[staging]).toBeGreaterThan(Game.time);
   } finally { map.mockRestore(); if (old) Game.rooms[staging]=old; else delete Game.rooms[staging]; }
+});
+
+it("反复重放的空 Spawn 工地无人施工时不追，有施工能力时只派最近一个攻击手", () => {
+  const site = {pos:new MockPos(40,40,"E2N54"),progress:0} as unknown as ConstructionSite;
+  const unit = (slot:number,x:number,work:number) => ({pos:new MockPos(x,40,"E2N54"),
+    memory:{role:"siegeUnit",_siegeSlot:slot,roleArgs:["E2N54","","campaign"]},
+    getActiveBodyparts:() => work}) as unknown as Creep;
+  const units = [unit(1,39,0),unit(0,22,1),unit(4,30,17),unit(2,30,17)];
+  const enemy:Creep[] = [], spawns:StructureSpawn[] = [];
+  const room = {find:(kind:FindConstant) => kind===FIND_MY_CREEPS?units:kind===FIND_HOSTILE_CREEPS?enemy:spawns} as unknown as Room;
+  expect(siegeSiteResponder(room,site,"campaign")).toBeUndefined();
+  enemy.push(unit(0,33,1));
+  expect(siegeSiteResponder(room,site,"campaign")).toBe(units[3]);
+  expect(siegeSiteResponder(room,site,"another")).toBeUndefined();
+  enemy.length = 0; Object.assign(site,{progress:125});
+  expect(siegeSiteResponder(room,site,"campaign")).toBe(units[3]);
+  spawns.push({} as StructureSpawn);
+  expect(siegeSiteResponder(room,site,"campaign")).toBeUndefined();
 });
