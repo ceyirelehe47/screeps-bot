@@ -1,5 +1,15 @@
 import type { WarTask } from "./store";
 
+/** 只允许相邻房或显式指定的一站中转，禁止自动扩展派遣范围。 */
+export function garrisonRoute(home: string, target: string, via?: string): string[] | undefined {
+  const route = via === undefined ? [home, target] : [home, via, target];
+  if (new Set(route).size !== route.length || route.some(n => !/^[WE]\d+[NS]\d+$/.test(n))) return;
+  for (let i = 1; i < route.length; i++) {
+    if (!Object.values(Game.map.describeExits(route[i - 1]) ?? {}).includes(route[i])) return;
+  }
+  return route;
+}
+
 export function hasGarrison(task: WarTask): boolean {
   const state = Memory.runtime?.warGarrisons?.[task.targetRoom];
   return !!state && state.warSourceRoom === task.sourceRoom &&

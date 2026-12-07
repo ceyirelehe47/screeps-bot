@@ -89,6 +89,82 @@ it("视野缺口、跳帧、武装和 Spawn 分别重置确认时间，民用重
   Game.rooms[target] = station(target, [], [{ getActiveBodyparts: () => 0 } as unknown as Creep]);
   step(20); expect(Memory.data!.creepConfigs![key]).toBeDefined();
 });
+
+it("只接纳明确指定且两段都相邻的中转路线，驻军由原母房生产", () => {
+  const h = "W1N57", via = "W2N57", n = "W2N58";
+  Game.rooms[h] = { ...Game.rooms[home], name: h } as Room;
+  Game.rooms[n] = station(n);
+  Game.map.describeExits = jest.fn((room: string) => room === h ? { [LEFT]: via } :
+    room === via ? { [TOP]: n, [RIGHT]: h } : {}) as GameMap["describeExits"];
+  const cfg = { ...order, sourceRoom: h, warSourceRoom: h, viaRoom: "W2N59" };
+  Memory.cfg!.warGarrisons = { [n]: cfg };
+  Memory.data!.war = { [n]: { ...task(n), sourceRoom: h } };
+  step(21);
+  expect(Memory.runtime!.warGarrisons![n].blocker).toBe("invalid_route");
+  expect(Memory.data!.creepConfigs).toEqual({});
+  cfg.viaRoom = via;
+  const active = Memory.data!.war![n];
+  const main = `${h}:war:${n}:g1:meleeAttacker:0`, post = `${h}:warGuard:${n}:0`;
+  active.activeGeneration = { id: 1, phase: "deployed", createdAt: 100, boostTaskId: "t",
+    configNames: { meleeAttacker: main, healer: `${h}:war:${n}:g1:healer:0` } };
+  const actor = (name: string, configName: string, x: number) => {
+    const memory = Memory.creeps[name] = { configName, role: name === "guard" ? "warGuard" : "meleeAttacker" };
+    Game.creeps[name] = { name, pos: new MockPos(x, 12, n), room: Game.rooms[n], memory } as unknown as Creep;
+  };
+  actor("red", main, 10);
+  step(20);
+  expect(Memory.runtime!.warGarrisons![n].activatedAt).toBe(Game.time);
+  expect(Memory.data!.creepConfigs![post]).toMatchObject({ roomName: h, args: [n,h,enemy] });
+  expect(active.garrisonHandoffAt).toBe(Game.time);
+  admitWarTasks(Memory.data!.war!);
+  expect(active.status).toBe("clearing");
+  expect(active.activeGeneration.id).toBe(1);
+  actor("guard", post, 0); step();
+  expect(active.status).toBe("clearing");
+  actor("guard", post, 1); step();
+  expect(active.status).toBe("done");
+  expect(Game.creeps.red.memory._recycleToRoom).toBe(h);
+});
+
+it("接管后结束旧监视器自动补剿并清队列，避免再生红绿队，保留独立手动战役", () => {
+  step(20);
+  Memory.cfg!.warRebuildWatch = { watch: { sourceRoom: order.warSourceRoom, enemyUsername: enemy,
+    targetRooms: [target], intervalTicks: 10, sharedSquad: true } };
+  Memory.runtime!.warRebuildWatch = { watch: { armedAt: 100, clearedRooms: [target], targets: {
+    [target]: { lastTriggeredAt: Game.time },
+  } } };
+  const old = `${order.warSourceRoom}:war:${target}:meleeAttacker:0`;
+  const sp = Game.spawns.test = { name: "test", room: Game.rooms[order.warSourceRoom], memory: { spawnList: [old, "other"] } } as unknown as StructureSpawn;
+  Memory.data!.creepConfigs![old] = { role: "meleeAttacker", roomName: order.warSourceRoom, args: [target] };
+  const rebuild: WarTask = { ...task(target), createdAt: Game.time, squad: "towerDrainDuo",
+    sharedSquadWatchId: "watch", rebuildIgnoreStructureIds: [], npcAuto: true };
+  Memory.data!.war![target] = rebuild;
+  Game.rooms[target] = station(target,[structure(STRUCTURE_EXTENSION)]);
+  Game.time++; reset(); runWarControl();
+  expect(rebuild.status).toBe("done");
+  expect(sp.memory.spawnList).toEqual(["other"]);
+  expect(Object.keys(Memory.data!.creepConfigs!)).toEqual([key]);
+  Memory.data!.war![target] = { ...task(target), createdAt: Game.time, rebuildIgnoreStructureIds: [] };
+  step();
+  expect(Memory.data!.war![target].status).toBe("clearing");
+});
+
+it("驻军遭遇原玩家重建塔时由驻军母房增援，塔消失后不再由旧巡逻重复出兵", () => {
+  step(20);
+  Memory.cfg!.warRebuildWatch = { watch: { sourceRoom: order.warSourceRoom, enemyUsername: enemy,
+    targetRooms: [target], intervalTicks: 10, sharedSquad: true } };
+  Memory.runtime!.warRebuildWatch = { watch: { armedAt: 100, clearedRooms: [target],
+    targets: { [target]: { pendingObservationAt: Game.time, lastTriggeredEvidenceIds: [] } } } };
+  Game.rooms[target] = station(target,[Object.assign(structure(STRUCTURE_TOWER), { id: "new-tower" })]);
+  step(); runWarRebuildWatches(Memory.data!.war!);
+  const rebuilt = Memory.data!.war![target];
+  expect(rebuilt).toMatchObject({ sourceRoom: home, routeRooms: [home,target], squad: "t3Duo", status: "staging" });
+  Game.rooms[target] = station(target);
+  step(); runWarRebuildWatches(Memory.data!.war!);
+  expect(rebuilt.status).toBe("done");
+  expect(Memory.data!.creepConfigs![key].roomName).toBe(home);
+  expect(Memory.runtime!.warRebuildWatch!.watch.targets[target].blocker).toBe("garrison");
+});
 it("失败、重开、不同来源和手动撤单均不能借旧凭证接管", () => {
   const tasks = Memory.data!.war!;
   tasks[target].status = "failed"; step(21);

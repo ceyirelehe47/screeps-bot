@@ -11,7 +11,7 @@ const MEMORY_BRANCHES = {
     declaration: "src/types/memory/cfg.d.ts",
     interfaceName: "ScreepsMemoryConfig",
     // 新增独立市场 dryRun 配置；原市场配置与许可结构保持不变。
-    schemaFingerprint: "585cdba53b6d8d22bfd0bf7c2e75a416e3390cdc1b849a330725dc91ca3f2d97",
+    schemaFingerprint: "734d804686f0091012a9f8e536638d89b42e04498246d17263eadfb6b5d8d086",
     imports: ["@/runtime/depositHarvest:DepositHarvestConfig", "@/runtime/market/policy:CompactMarketConfig", "@/types/system:RoomType"],
     fields: [
       "market",
@@ -47,7 +47,7 @@ const MEMORY_BRANCHES = {
     // powerBankSourceIndex 由 powerBankSourceIndex.ts 单写（高速房来源索引的紧凑备份）。
     // 调度修复新增 source_protected 诊断枚举，根字段清单不变。
     // factoryControl.rooms 可保留一次装料超时的配方和重试 tick。
-    schemaFingerprint: "55b74541c28357c3b1cb62e37aa17388878795007526d4550883bdf4cfdef8f0",
+    schemaFingerprint: "5c475d42fca7d080ec2193573ae8b8cf63ab462cc1afd00cf9f23c9bc845d790",
     imports: [
       "@/runtime/cpuTickHealth:CpuTickCheckpoint",
       "@/runtime/cpuTickHealth:CpuTickHealthSummary",

@@ -1,4 +1,4 @@
-import { clearForGarrison, hasCoveredBuilding } from "./garrisonPolicy";
+import { clearForGarrison, garrisonRoute, hasCoveredBuilding } from "./garrisonPolicy";
 import { startWarRoom } from "./api";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { requestCombatObservation } from "@/runtime/powerBankObserver";
@@ -7,6 +7,7 @@ import { getCreepConfigService, getMemoryService } from "@/runtime/runtimeServic
 import { WAR_CLEAR_DEBOUNCE_TICKS } from "./constants";
 import { removeQueuedConfigByName, transitionWarTaskTerminal } from "./production";
 import { getLiveCreepsByConfig, getTaskConfigNames, isPatrolTask, type WarTask } from "./store";
+import { isExitTile } from "@/movement/common";
 
 type Order = NonNullable<ScreepsMemoryConfig["warGarrisons"]>[string];
 type State = NonNullable<ScreepsMemoryRuntime["warGarrisons"]>[string];
@@ -25,9 +26,18 @@ function recall(state: State, target: string): void {
 }
 
 function matches(state: State, order: Order): boolean {
-  return state.sourceRoom === order.sourceRoom && state.enemyUsername === order.enemyUsername &&
+  return state.sourceRoom === order.sourceRoom && state.viaRoom === order.viaRoom && state.enemyUsername === order.enemyUsername &&
     state.warSourceRoom === order.warSourceRoom && state.warCreatedAt === order.warCreatedAt &&
     state.reinforceFromHome === order.reinforceFromHome;
+}
+
+// 接管旧监视器触发的补剿时核对房间、玩家、来源和触发时间。不得误关后来手动重开的战役。
+function isWatchedRebuild(task: WarTask, state: State): boolean {
+  if (task.rebuildIgnoreStructureIds === undefined || task.reason !== "manual" || isPatrolTask(task)) return false;
+  return Object.entries(Memory.cfg?.warRebuildWatch ?? {}).some(([id, watch]) =>
+    watch.enemyUsername === state.enemyUsername && watch.targetRooms.includes(task.targetRoom) &&
+    (task.sourceRoom === watch.sourceRoom || task.sourceRoom === state.sourceRoom) &&
+    Memory.runtime?.warRebuildWatch?.[id]?.targets?.[task.targetRoom]?.lastTriggeredAt === task.createdAt);
 }
 
 function closeCampaign(task: WarTask, failed: boolean): void {
@@ -62,10 +72,12 @@ function update(target: string, state: State, task?: WarTask): void {
     state.blocker = task?.status === "failed" ? "clear_failed" : "campaign_mismatch";
     return;
   }
-  if (!home?.controller?.my || !Object.values(Game.map.describeExits(state.sourceRoom) || {}).includes(target)) {
-    if (active && state.blocker !== "source_not_owned") recall(state, target);
+  const route = garrisonRoute(state.sourceRoom, target, state.viaRoom);
+  if (!home?.controller?.my || !route) {
+    const reason = home?.controller?.my ? "invalid_route" : "source_not_owned";
+    if (active && state.blocker !== reason) recall(state, target);
     delete state.clearSince;
-    state.blocker = "source_not_owned";
+    state.blocker = reason;
     return;
   }
   if (!room) {
@@ -112,7 +124,7 @@ function update(target: string, state: State, task?: WarTask): void {
       if (needsRelief && owner === state.enemyUsername && !controller.safeMode) {
         // 进入正常战役流程；储备、防御和实验室准入仍由原生产调度检查。
         const next = startWarRoom(target, state.sourceRoom, {
-          routeRooms: [state.sourceRoom, target], squad: "t3Duo", boostTier: "t3",
+          routeRooms: route, squad: "t3Duo", boostTier: "t3",
           tactic: "t3TowerDrainDuo", oneShot: false,
         });
         if (typeof next !== "string") state.reliefCreatedAt = next.createdAt;
@@ -127,10 +139,19 @@ function update(target: string, state: State, task?: WarTask): void {
     }
     state.activatedAt = Game.time;
   }
-  // 允许驻军与正在打开最后一处掩体的主力短时并行，后续只关闭原先绑定的任务。
-  if (bound && task.status !== "done" && task.status !== "failed" &&
+  // 重建的塔消失后，旧补剿任务也要在共享队列重新分配前退出。
+  if (task && (bound || (active && isWatchedRebuild(task, state))) &&
+      task.status !== "done" && task.status !== "failed" &&
       clearForGarrison(room, structures) && !hasCoveredBuilding(structures)) {
-    closeCampaign(task, false);
+    // 中转驻军需要完整的孵化和行军时间。已在场的双人队留到接班者进房，
+    // 期间不补下一代；无人可留时仍照常关闭战役。
+    const holding = state.viaRoom && task.activeGeneration?.phase === "deployed" &&
+      Object.values(task.activeGeneration.configNames).some(name => getLiveCreepsByConfig(name)
+        .some(c => !c.spawning && c.room.name === target)) &&
+      !getLiveCreepsByConfig(configName(state.sourceRoom, target))
+        .some(c => !c.spawning && c.room.name === target && !isExitTile(c.pos));
+    if (holding) task.garrisonHandoffAt = Game.time;
+    else closeCampaign(task, false);
   }
   if (structures.some(s => s.structureType === STRUCTURE_TOWER)) {
     if (state.blocker !== "tower_rebuilt") recall(state, target);
@@ -157,7 +178,7 @@ export function runWarGarrisons(store: Record<string, WarTask>): void {
   for (const [target, order] of Object.entries(orders ?? {})) {
     if (!/^[WE]\d+[NS]\d+$/.test(target) || !order?.enemyUsername ||
         !Number.isSafeInteger(order.warCreatedAt) || order.warCreatedAt > Game.time) continue;
-    const state = states[target] ??= { sourceRoom: order.sourceRoom, enemyUsername: order.enemyUsername,
+    const state = states[target] ??= { sourceRoom: order.sourceRoom, viaRoom: order.viaRoom, enemyUsername: order.enemyUsername,
       warSourceRoom: order.warSourceRoom, warCreatedAt: order.warCreatedAt, reinforceFromHome: order.reinforceFromHome };
     update(target, state, store[target]);
   }

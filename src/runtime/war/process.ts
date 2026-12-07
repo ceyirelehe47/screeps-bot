@@ -75,6 +75,7 @@ function confirmClear(task: WarTask): void {
 }
 
 export function processTask(task: WarTask): void {
+  if (task.garrisonHandoffAt === Game.time) return;
   task.statusSince ??= task.createdAt;
   if (shouldUseSiege(task, Game.rooms[task.targetRoom])) {
     task.squad = "siege";

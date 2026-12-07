@@ -64,6 +64,27 @@ it("控制器换主或指令撤销立刻停止接战并回收", () => {
   expect(moveToTarget).not.toHaveBeenCalled();
 });
 
+it("经指定中转房抵达目标，最后一段仍选择连通控制器的入口", () => {
+  const guard = setup();
+  const viaRoom = "E3N55";
+  Memory.cfg!.warGarrisons![target] = { ...order, viaRoom };
+  Memory.runtime!.warGarrisons![target].viaRoom = viaRoom;
+  guard.room = Game.rooms[home];
+  guard.pos = new MockPos(18, 18, home) as unknown as RoomPosition;
+  role.target(guard);
+  expect(moveToTargetRoom).toHaveBeenCalledWith(guard, viaRoom, undefined, expect.objectContaining({ routePurpose: "combat" }));
+  expect(searchRoomPath).not.toHaveBeenCalled();
+  guard.room = { name: viaRoom } as Room;
+  guard.pos = new MockPos(15, 20, viaRoom) as unknown as RoomPosition;
+  const exit = new MockPos(0, 21, viaRoom);
+  (searchRoomPath as jest.Mock).mockReturnValueOnce({ incomplete: false, path: [exit, new MockPos(49, 21, target)] });
+  role.target(guard);
+  expect(moveToTarget).toHaveBeenCalledWith(guard, exit, 0, expect.anything());
+  guard.pos = exit as unknown as RoomPosition;
+  role.target(guard);
+  expect(moveToTargetRoom).toHaveBeenLastCalledWith(guard, target, undefined, expect.anything());
+});
+
 const structure = (type: StructureConstant, x:number, owner = enemy) => ({
   structureType:type, pos:new MockPos(x,25,target), hits:1000, owner:{username:owner},
 });

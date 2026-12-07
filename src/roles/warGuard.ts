@@ -1,4 +1,6 @@
 import { searchRoomPath } from "@/movement/roomPath";
+import { isExitTile } from "@/movement/common";
+import { moveOffExit } from "@/movement/traffic";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
 import { retireCreep } from "@/runtime/retirement";
@@ -40,6 +42,7 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
     if (!order || order.sourceRoom !== home || order.enemyUsername !== enemy ||
         state?.activatedAt === undefined || state.warCreatedAt !== order.warCreatedAt ||
         state.sourceRoom !== home || state.enemyUsername !== enemy || state.warSourceRoom !== order.warSourceRoom ||
+        state.viaRoom !== order.viaRoom || state.blocker === "invalid_route" ||
         !Game.rooms[home]?.controller?.my || state.blocker === "tower_rebuilt" ||
         room && (!room.controller || room.controller.my || owner && owner !== enemy)) {
       retireCreep(creep, { owner: "war", mode: "recycle", roomName: home });
@@ -47,7 +50,14 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
     }
     if (creep.room.name !== target) {
       if (creep.hits < creep.hitsMax) creep.heal(creep);
-      approach(creep, home, target, room?.controller);
+      const ingress = state.viaRoom ?? home;
+      if (state.viaRoom && creep.room.name !== ingress) {
+        moveToTargetRoom(creep, ingress, undefined, { routePurpose: "combat", reusePath: 10 });
+      } else if (state.viaRoom && isExitTile(creep.pos) && !room?.controller) {
+        moveOffExit(creep);
+      } else {
+        approach(creep, ingress, target, room?.controller);
+      }
       return false;
     }
 

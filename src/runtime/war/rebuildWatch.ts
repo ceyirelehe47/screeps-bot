@@ -4,6 +4,7 @@ import { requestCombatObservation, OBSERVATION_REQUEST_TTL } from "@/runtime/pow
 import type { WarTask } from "./store";
 import { requestWarRoomClear } from "./api";
 import { warOffset } from "./store";
+import { garrisonRoute } from "./garrisonPolicy";
 
 export function runWarRebuildWatches(store: Record<string, WarTask>): void {
   const configs = Memory.cfg?.warRebuildWatch;
@@ -12,8 +13,9 @@ export function runWarRebuildWatches(store: Record<string, WarTask>): void {
   runtime.warRebuildWatch ??= {};
   for (const id of Object.keys(runtime.warRebuildWatch)) if (!configs[id]) delete runtime.warRebuildWatch[id];
   for (const [id, config] of Object.entries(configs)) {
-    const state = runtime.warRebuildWatch[id] ??= { clearedRooms: [], targets: {} };
-    const targets = [...new Set(config.targetRooms)];
+    const state: NonNullable<ScreepsMemoryRuntime["warRebuildWatch"]>[string] =
+      runtime.warRebuildWatch[id] ??= { clearedRooms: [], targets: {} };
+    const targets: string[] = [...new Set(config.targetRooms)];
     for (const name of targets) {
       if (store[name]?.sourceRoom !== config.sourceRoom || (store[name].status !== "done" && store[name].combatClearedAt === undefined)
         || state.clearedRooms.includes(name)) continue;
@@ -31,14 +33,16 @@ export function runWarRebuildWatches(store: Record<string, WarTask>): void {
     for (const name of targets) {
       const target = state.targets[name] ??= {};
       const task = store[name];
-      const guard = runtime.warGarrisons?.[name];
-      if (guard?.activatedAt !== undefined && guard.enemyUsername === config.enemyUsername &&
-          guard.blocker !== "tower_rebuilt" && guard.blocker !== "source_not_owned") {
+      const guard: NonNullable<ScreepsMemoryRuntime["warGarrisons"]>[string] | undefined =
+        runtime.warGarrisons?.[name];
+      const stationed = guard?.activatedAt !== undefined && guard.enemyUsername === config.enemyUsername;
+      if (stationed && guard.blocker !== "tower_rebuilt") {
         target.blocker = "garrison";
         delete target.pendingObservationAt;
         continue;
       }
-      if (!Game.rooms[config.sourceRoom]?.controller?.my) { target.blocker = "source_not_owned"; continue; }
+      const source = stationed ? guard.sourceRoom : config.sourceRoom;
+      if (!Game.rooms[source]?.controller?.my) { target.blocker = "source_not_owned"; continue; }
       if (Game.rooms[name]?.controller?.my) { target.blocker = "target_owned"; continue; }
       if (task && task.status !== "done" && task.status !== "failed" && task.combatClearedAt === undefined) { target.blocker = "clear_active"; delete target.pendingObservationAt; continue; }
       if (task?.status === "failed" || target.blocker === "clear_failed") { target.blocker = "clear_failed"; continue; }
@@ -70,7 +74,19 @@ export function runWarRebuildWatches(store: Record<string, WarTask>): void {
       target.lastTriggeredEvidenceIds = evidence;
       // 减少旧证据不是重建；例如creep已被击杀，但其工地仍残留。
       if (!newEvidence) continue;
-      requestWarRoomClear(name, config.sourceRoom, { reason: "manual", npcAuto: true, oneShot: false });
+      if (stationed) {
+        // 驻军房只在原对手确实重建塔时增援。沿用驻军母房，不再从旧巡逻母房拉队。
+        const routeRooms = garrisonRoute(source, name, guard.viaRoom);
+        if (!routeRooms || room.controller?.safeMode || !room.find(FIND_HOSTILE_STRUCTURES).some(s =>
+          s.structureType === STRUCTURE_TOWER && (s as OwnedStructure).owner?.username === config.enemyUsername)) {
+          target.lastTriggeredEvidenceIds = [...previous];
+          continue;
+        }
+        requestWarRoomClear(name, source, { reason: "manual", routeRooms, squad: "t3Duo",
+          tactic: "t3TowerDrainDuo", boostTier: "t3", oneShot: false });
+      } else {
+        requestWarRoomClear(name, source, { reason: "manual", npcAuto: true, oneShot: false });
+      }
       // 补剿处理新入侵者/新建筑，旧空墙与被动设施不要求再拆一轮。
       // 挡住实际目标的墙仍由角色的通用破障路径处理。
       store[name].rebuildIgnoreStructureIds = [...new Set([
