@@ -9,7 +9,7 @@ const travel = { profile: "combat", routePurpose: "combat", reusePath: 4, ignore
 
 /** 仅派最近的一人处理确实有重建能力的工地。无人施工的空图纸不应把整队从清场目标拉走。 */
 export function siegeSiteResponder(room: Room, site: ConstructionSite, taskId: string | undefined): Creep | undefined {
-  if (!site.progress && !room.find(FIND_HOSTILE_CREEPS).some(c => c.getActiveBodyparts(WORK) > 0)) return;
+  if (!room.find(FIND_HOSTILE_CREEPS).some(c => c.getActiveBodyparts(WORK) > 0)) return;
   const activeSpawn = room.find(FIND_HOSTILE_SPAWNS).length > 0;
   return room.find(FIND_MY_CREEPS).filter(c =>
     c.memory.role === "siegeUnit" && c.memory.roleArgs?.[2] === taskId &&

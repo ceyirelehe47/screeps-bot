@@ -202,6 +202,10 @@ it("反复重放的空 Spawn 工地无人施工时不追，有施工能力时只
   expect(siegeSiteResponder(room,site,"campaign")).toBe(units[3]);
   expect(siegeSiteResponder(room,site,"another")).toBeUndefined();
   enemy.length = 0; Object.assign(site,{progress:125});
+  expect(siegeSiteResponder(room,site,"campaign")).toBeUndefined();
+  enemy.push(unit(0,33,0));
+  expect(siegeSiteResponder(room,site,"campaign")).toBeUndefined();
+  enemy.push(unit(0,33,1));
   expect(siegeSiteResponder(room,site,"campaign")).toBe(units[3]);
   spawns.push({} as StructureSpawn);
   expect(siegeSiteResponder(room,site,"campaign")).toBeUndefined();
