@@ -66,6 +66,7 @@ export const compactRecord = (value: unknown): value is Record<string, any> =>
 export const compactCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const roomName = (value: unknown): value is string => typeof value === "string" && /^[WE]\d+[NS]\d+$/.test(value);
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200;
+const MAX_COMPACT_LANES = 128;
 
 /** ownership 是粘性的；mode=off 只停止新单，不让旧执行器在 pending 中复活。 */
 export function compactMarketOwnsExecution(): boolean {
@@ -100,7 +101,7 @@ export function validCompactLiveState(value: unknown): value is CompactMarketLiv
   if (!compactRecord(value) || value.v !== 1 || !["quiescing", "active"].includes(value.phase) ||
       typeof value.configuration !== "string" || value.configuration.length > 5000 || !compactRecord(value.activation) ||
       !/^[a-f0-9]{40}$/.test(value.activation.sourceCommit) || !/^[a-f0-9]{64}$/.test(value.activation.archiveHash) || !text(value.activation.authorization) ||
-      !Array.isArray(value.lanes) || value.lanes.length < 1 || value.lanes.length > 128 || !value.lanes.every(validCompactLane) || JSON.stringify(value.lanes) !== JSON.stringify(value.activation.lanes) ||
+      !Array.isArray(value.lanes) || value.lanes.length < 1 || value.lanes.length > MAX_COMPACT_LANES || !value.lanes.every(validCompactLane) || JSON.stringify(value.lanes) !== JSON.stringify(value.activation.lanes) ||
       new Set(value.lanes.map((lane: CompactLiveLane) => `${lane.roomName}:${lane.resource}`)).size !== value.lanes.length ||
       !Array.isArray(value.quietTicks) || value.quietTicks.length > 2 || !value.quietTicks.every(compactCount) ||
       value.phase === "active" && (value.quietTicks.length !== 2 || value.quietTicks[1] !== value.quietTicks[0] + 1) ||
@@ -133,13 +134,27 @@ export function compactLegacyQuietReason(): string | undefined {
   if (!Game.market?.orders || Object.values(Game.market.orders).some(order => order.type === ORDER_SELL)) return "own_sell_orders";
   return undefined;
 }
+/** 有效 pending 必须匹配 lane，损坏根也只隔离可识别的 lane。无关库存无需扫描成交收据。
+ * 每次直接读当前绑定，避免同 tick 新增 pending、替换绑定或损坏账本后沿用旧结论。
+ */
+function hasExposureLane(state: unknown, room: string, resource: ResourceConstant): boolean {
+  if (!compactRecord(state) || !Array.isArray(state.lanes)) return false;
+  const lanes = state.lanes;
+  const limit = Math.min(lanes.length, MAX_COMPACT_LANES);
+  for (let i = 0; i < limit; i++) {
+    const lane = lanes[i];
+    if (lane?.roomName === room && (resource === RESOURCE_ENERGY || lane.resource === resource) &&
+        validCompactLane(lane)) return true;
+  }
+  return false;
+}
+
 /** 市场停止只停新单；未知成交仍仅占用本房的货物和费用。 */
 export function compactMarketExposure(room: string, resource: ResourceConstant): { reservedAmount: number; blocked: boolean } {
   const state: unknown = Memory.data?.market?.live;
+  if (!hasExposureLane(state, room, resource)) return { reservedAmount: 0, blocked: false };
   if (!validCompactLiveState(state)) {
-    // 损坏根不恢复旧写入者，保护范围限于仍能识别的 lane。
-    const lanes = compactRecord(state) && Array.isArray(state.lanes) ? state.lanes.slice(0, 128).filter(validCompactLane) : [];
-    return { reservedAmount: 0, blocked: lanes.some(lane => lane.roomName === room && (resource === lane.resource || resource === RESOURCE_ENERGY)) };
+    return { reservedAmount: 0, blocked: true };
   }
   const p = state.pending;
   let reservedAmount = p?.roomName !== room ? 0 : resource === RESOURCE_ENERGY ? p.transactionEnergy : resource === p.resource ? p.amount : 0;

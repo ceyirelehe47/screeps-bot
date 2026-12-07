@@ -2388,18 +2388,20 @@ export function syncTerminalFeedTasks(
             )
           : Number.POSITIVE_INFINITY,
         energyOptions: { stagingBatch },
-        getProtectedNonEnergy: (resource, stored) =>
-          Math.min(
+        getProtectedNonEnergy: (resource, stored) => {
+          const exposure = getMarketSaleTerminalExposure(snapshot.roomName, resource);
+          return Math.min(
             stored,
             (stagingBatch?.resource === resource ? stagingBatch.amount : 0) +
               (protectedMarketCargoTarget?.resource === resource ? protectedMarketCargoTarget.targetStock : 0) +
-              (getMarketSaleTerminalExposure(snapshot.roomName, resource).blocked ? stored : getMarketSaleTerminalExposure(snapshot.roomName, resource).reservedAmount) +
+              (exposure.blocked ? stored : exposure.reservedAmount) +
               getProductionCommitmentAmount(
                 snapshot.roomName,
                 resource,
                 context,
               ),
-          ),
+          );
+        },
       },
     );
 

@@ -75,6 +75,44 @@ beforeEach(() => {
 });
 
 describe("精简市场正式执行与交接", () => {
+  it("跨房批量读库存时，无关资源不会遍历成交收据，命中本房货物和手续费仍完整校验", () => {
+    const receipts = Array.from({ length: 327 }, (_, i) => ({
+      tick: 9999, transactionId: `tx-${i}`, roomName, resource, amount: 1000,
+      transactionEnergy: 100, netCreditsMilli: 900000,
+    }));
+    let reads = 0;
+    Object.defineProperty(state, "receipts", { get: () => { reads++; return receipts; } });
+    const index = compileLiveMarketSaleTerminalExposureIndex();
+    const free = { reservedAmount: 0, blocked: false };
+    for (let i = 0; i < 10; i++) {
+      expect(index.get(`E${i}N9`, resource)).toEqual(free);
+      expect(getMarketSaleTerminalExposure(`E${i}N9`, RESOURCE_ENERGY)).toEqual(free);
+    }
+    expect(index.get(roomName, RESOURCE_POWER)).toEqual(free);
+    expect(reads).toBe(0);
+    expect(index.get(roomName, resource)).toEqual({ reservedAmount: 1000, blocked: false });
+    expect(reads).toBeGreaterThan(0);
+    // 同 tick 内即便数组引用和长度不变，重复收据也必须触发局部隔离。
+    receipts[326].transactionId = receipts[0].transactionId;
+    expect(index.get(roomName, RESOURCE_ENERGY).blocked).toBe(true);
+    expect(index.get(roomName, resource).blocked).toBe(true);
+    expect(index.get(roomName, RESOURCE_POWER)).toEqual(free);
+    expect(index.get("E9N9", resource)).toEqual(free);
+  });
+  it("损坏根仅隔离前 128 项中有效的绑定，每次查询重新读取绑定", () => {
+    const lanes = new Array(129).fill(null);
+    lanes[0] = { ...pinned, terminalId: "" };
+    lanes[128] = pinned;
+    state.lanes = lanes;
+    expect(compactMarketExposure(roomName, resource).blocked).toBe(false);
+    expect(compactMarketExposure(roomName, RESOURCE_ENERGY).blocked).toBe(false);
+    lanes[127] = pinned;
+    expect(compactMarketExposure(roomName, resource).blocked).toBe(true);
+    expect(compactMarketExposure(roomName, RESOURCE_ENERGY).blocked).toBe(true);
+    lanes[127] = { ...pinned, roomName: "E9N9" };
+    expect(compactMarketExposure(roomName, resource).blocked).toBe(false);
+    expect(compactMarketExposure("E9N9", RESOURCE_ENERGY).blocked).toBe(true);
+  });
   it("配置未初始化或绑定过期不接管库存账本，初始化失败留可见原因", () => {
     delete Memory.data!.market!.live;
     Memory.cfg!.market!.mode = "off";
