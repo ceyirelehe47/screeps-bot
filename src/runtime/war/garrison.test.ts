@@ -1,3 +1,5 @@
+import { runSiegeCampaign } from "./siege";
+import { admitWarTasks } from "./admission";
 jest.mock("@/runtime/powerBankObserver", () => ({
   ...jest.requireActual("@/runtime/powerBankObserver"), requestCombatObservation: jest.fn(() => true),
 }));
@@ -148,4 +150,50 @@ it("不会重开停止或无进展失败的清剿，也不会在换主后开新�
   Game.rooms[target].controller!.owner = { username: "third" }; step();
   expect(Memory.data!.war![target]).toBe(first);
   expect(Memory.runtime!.warGarrisons![target].blocker).toBe("target_changed");
+});
+
+it("双人队确实用尽后围城排队，旧巡逻不能接管，只有指定前房驻军就位后才启用", () => {
+  const prior = {targetRoom:other,createdAt:80};
+  const first = Memory.data!.war![target];
+  Object.assign(first,{oneShot:true, siegeAfter:prior, status:"failed",failReason:"generation_exhausted",
+    assetsReleasedAt:Game.time,routeRooms:[order.warSourceRoom,home,target]});
+  Game.rooms[order.warSourceRoom].energyCapacityAvailable = 12900;
+  Game.rooms[target] = station(target,[structure(STRUCTURE_SPAWN)]);
+  Memory.cfg!.warRebuildWatch = {watch:{sourceRoom:order.warSourceRoom,targetRooms:[target],
+    enemyUsername:enemy,intervalTicks:100,sharedSquad:true}};
+  step();
+  const queued = Memory.data!.war![target];
+  expect(queued).toMatchObject({squad:"siege",oneShot:false,sourceRoom:order.warSourceRoom,siegeAfter:prior});
+  queued.sharedSquadWatchId = "watch";
+  const state = Memory.runtime!.warGarrisons!;
+  expect(state[target].siegeCreatedAt).toBe(queued.createdAt);
+  state[other] = {...order,warCreatedAt:79,activatedAt:Game.time};
+  const tick = () => { Game.time++; reset(); admitWarTasks(Memory.data!.war!); };
+  tick();
+  expect(queued.sharedSquadWatchId).toBeUndefined();
+  expect(queued.status).toBe("queued");
+  expect(Memory.data!.creepConfigs).toEqual({});
+  state[other].warCreatedAt = 80;
+  state[other].blocker = "tower_rebuilt"; tick();
+  expect(queued.siegeAfter).toEqual(prior);
+  delete state[other].blocker; tick();
+  expect(queued.siegeAfter).toBeUndefined();
+  expect(queued.status).toBe("staging");
+  expect(queued.siegeWingCount).toBe(2);
+});
+
+it("绑定驻军的围城在最后一个 Spawn 消失后仍清理功能建筑，并由驻军统一确认完成", () => {
+  const siege = Memory.data!.war![target];
+  Object.assign(siege,{squad:"siege", oneShot:false, clearSince:1, siegeStagingRoom:home});
+  Game.rooms[target] = station(target,[structure(STRUCTURE_TOWER)]);
+  step(); runSiegeCampaign(siege);
+  expect(siege.order).toBe("engage");
+  expect(siege.clearSince).toBeUndefined();
+  Game.rooms[target] = station(target,[structure(STRUCTURE_RAMPART)]);
+  step(19); runSiegeCampaign(siege);
+  expect(siege.order).toBe("confirm");
+  expect(siege.status).not.toBe("done");
+  step();
+  expect(siege.status).toBe("done");
+  expect(Memory.data!.creepConfigs![key].role).toBe("warGuard");
 });

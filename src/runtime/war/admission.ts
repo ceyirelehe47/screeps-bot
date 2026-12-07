@@ -10,6 +10,20 @@ export function admitWarTasks(store: Record<string, WarTask>): void {
   const tasksBySource = new Map<string, WarTask[]>();
   for (const task of tasks) {
     if (sharedTasks.has(task)) continue;
+    const prior = task.siegeAfter;
+    if (prior && task.squad === "siege" && task.status !== "done" && task.status !== "failed") {
+      const guard = Memory.runtime?.warGarrisons?.[prior.targetRoom];
+      const here = Memory.runtime?.warGarrisons?.[task.targetRoom];
+      if (!guard || guard.warCreatedAt !== prior.createdAt || guard.activatedAt === undefined || guard.blocker ||
+          guard.warSourceRoom !== task.sourceRoom || here?.siegeCreatedAt !== task.createdAt ||
+          here.enemyUsername !== guard.enemyUsername || here.blocker !== "clearing" ||
+          Game.rooms[task.targetRoom]?.controller?.owner?.username !== here.enemyUsername ||
+          Game.rooms[task.targetRoom]?.controller?.safeMode) {
+        parkQueuedFrontline(task);
+        continue;
+      }
+      delete task.siegeAfter;
+    }
     const sourceTasks = tasksBySource.get(task.sourceRoom) ?? [];
     sourceTasks.push(task);
     tasksBySource.set(task.sourceRoom, sourceTasks);

@@ -97,7 +97,7 @@ export function transferSharedGeneration(from: WarTask, to: WarTask): boolean {
 export function runSharedWarSquads(store: Record<string, WarTask>): Set<WarTask> {
   const managed = new Set<WarTask>();
   for (const task of Object.values(store)) {
-    if (task.sharedSquadWatchId && !Memory.cfg?.warRebuildWatch?.[task.sharedSquadWatchId]?.sharedSquad) {
+    if (task.sharedSquadWatchId && (task.squad === "siege" || !Memory.cfg?.warRebuildWatch?.[task.sharedSquadWatchId]?.sharedSquad)) {
       delete task.sharedSquadWatchId;
       delete task.combatClearedAt;
       delete task.combatClearSince;
@@ -108,7 +108,7 @@ export function runSharedWarSquads(store: Record<string, WarTask>): Set<WarTask>
     const state = getMemoryService().ensureRuntime().warRebuildWatch ??= {};
     const watch = state[id] ??= { clearedRooms: [], targets: {} };
     const tasks = config.targetRooms.map((name) => store[name]).filter((task): task is WarTask => !!task
-      && task.sourceRoom === config.sourceRoom && task.status !== "done" && task.status !== "failed" && !managed.has(task));
+      && task.squad !== "siege" && task.sourceRoom === config.sourceRoom && task.status !== "done" && task.status !== "failed" && !managed.has(task));
     for (const task of tasks) {
       managed.add(task);
       if (task.sharedSquadWatchId !== id) task.sharedSquadWatchId = id;

@@ -1,3 +1,4 @@
+import { crossSiegeEntry } from "@/runtime/war/siegeEntry";
 import { prepareCombatBoost } from "./combatBoosts";
 import { moveToTarget, moveToTargetRoom } from "./shared";
 import { prepareWarCombatBoost } from "@/runtime/war/boostPreparation";
@@ -58,7 +59,10 @@ function runSiegeUnit(creep: Creep, target: string, route: string): boolean {
   const rooms = task.routeRooms?.length ? task.routeRooms : route.split("|");
   const waypoint = rooms.indexOf(staging);
   const next = waypoint >= 0 ? rooms[waypoint + 1] ?? target : target;
-  if (!launched && creep.room.name === staging) moveToTarget(creep, siegeMusterPosition(creep.room, next), 1, travel);
+  if (launched && creep.room.name === staging && task.siegeEntry?.from === staging &&
+      !(wing === 2 && task.siegeFlankRoute && task.siegeFlankRoute.length > 2)) {
+    crossSiegeEntry(creep, task, wing, task.siegeEntry);
+  } else if (!launched && creep.room.name === staging) moveToTarget(creep, siegeMusterPosition(creep.room, next), 1, travel);
   else {
     const flank = launched && wing === 2 && task.routeOrigin !== "manual" ? task.siegeFlankRoute : undefined;
     const itinerary = flank?.length ? flank.join("|") : !launched && waypoint >= 0 ? rooms.slice(0, waypoint + 1).join("|") : rooms.join("|");

@@ -1,3 +1,5 @@
+import { enterSiegeRoom } from "@/runtime/war/siegeEntry";
+import { hasGarrison, isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
 import { searchMovementPath } from "@/movement/pathSearch";
 import { towerAttackPowerAt } from "@/runtime/combatTowerThreat";
 import { isWalkableStructure } from "@/movement/common";
@@ -346,7 +348,7 @@ export function planBreachSteps(
 }
 
 /** 将敌方建筑的拆除时间作为通行代价；实际移动始终止于第一个仍然存在的障碍。 */
-export function advanceInBreach(room: Room, group: Creep[], spawn: StructureSpawn, orders?: Map<Creep, Structure>): Structure {
+export function advanceInBreach(room: Room, group: Creep[], spawn: Structure, orders?: Map<Creep, Structure>): Structure {
   const core = cover(room, spawn);
   const fighters = group.filter(isSiegeFighter)
     .sort((a,b) => a.pos.getRangeTo(spawn) - b.pos.getRangeTo(spawn) || slot(a) - slot(b));
@@ -449,11 +451,36 @@ export function runSiegeFormation(creep: Creep, task: WarTask): void {
   const anchors = (task.siegeAnchors ??= {});
   const flank = wing === 2 && task.routeOrigin !== "manual" ? task.siegeFlankRoute : undefined;
   const ingress = flank?.[flank.length - 2] ?? task.siegeStagingRoom ?? task.sourceRoom;
+  if (!anchors[wing] && task.siegeEntry?.from === ingress) {
+    const barrier = enterSiegeRoom(room, group, task, wing, task.siegeEntry);
+    healAndShoot(group, room, barrier);
+    return;
+  }
   const anchor = (anchors[wing] ??= entryAnchor(room, ingress, wing));
   const leader = group.find((c) => slot(c) === 0);
   const spawns = room.find(FIND_HOSTILE_SPAWNS);
-  const original = spawns.find(s=>s.id===task.siegeCore) ?? selectSiegeCore(spawns,anchor);
-  if(original)task.siegeCore=original.id;
+  const spawn = spawns.find(s => s.id === task.siegeCore) ?? selectSiegeCore(spawns, anchor);
+  if (spawn) task.siegeCore = spawn.id;
+  let original: Structure | undefined = spawn;
+  if (!spawn && hasGarrison(task)) {
+    // 与驻军使用同一清场范围，不在空墙和已失去威胁的民用 creep 上消耗整支编队。
+    original = room.find(FIND_HOSTILE_STRUCTURES).filter(s => s.hits && isGarrisonBlocker(s))
+      .sort((a,b) => Number(b.structureType === STRUCTURE_TOWER) - Number(a.structureType === STRUCTURE_TOWER) ||
+        range(a.pos, anchor) - range(b.pos, anchor) || a.hits - b.hits)[0];
+    if (!original) {
+      const enemy = room.find(FIND_HOSTILE_CREEPS).find(isArmed) ?? room.find(FIND_HOSTILE_POWER_CREEPS)[0];
+      const shield = enemy && room.lookForAt(LOOK_STRUCTURES, enemy.pos).find(s => s.structureType === STRUCTURE_RAMPART);
+      if (!shield) {
+        healAndShoot(group, room);
+        if (enemy) for (const c of group) {
+          if (!c.pos.inRangeTo(enemy,3)) c.moveTo(enemy.pos, {...walk, range: 3});
+          else if (c.getActiveBodyparts(RANGED_ATTACK)) c.rangedAttack(enemy);
+        }
+        return;
+      }
+      original = shield;
+    }
+  }
   let objective = original ? cover(room, original) : undefined;
   const previousFront = task.siegeFront?.[wing] ?? 0;
   const formations = (task.siegeFormationOrder ??= {});
@@ -525,7 +552,7 @@ export function runSiegeFormation(creep: Creep, task: WarTask): void {
     healAndShoot(group, room, objective);
     return;
   }
-  if (!leader || !spawns.length) {
+  if (!leader || !original) {
     healAndShoot(group, room, objective);
     return;
   }
@@ -543,12 +570,10 @@ export function runSiegeFormation(creep: Creep, task: WarTask): void {
   }
   const { matrix, blockers } = geometry(room);
   // 任一队员能贴到 Spawn，就能在方阵内换位；无需拆出额外一列道路。
-  const goals = (original ? [original] : spawns).flatMap((spawn) =>
-    offsets.map((offset) => ({
-      pos: new RoomPosition(spawn.pos.x - offset.x, spawn.pos.y - offset.y, room.name),
-      range: reach,
-    })),
-  );
+  const goal = original.pos;
+  const goals = offsets.map(offset => ({
+    pos: new RoomPosition(goal.x - offset.x, goal.y - offset.y, room.name), range: reach,
+  }));
   const origin = new RoomPosition(anchor.x, anchor.y, room.name);
   const otherWing = room.find(FIND_MY_CREEPS).filter((c) => c.memory.role === "siegeUnit" && !group.includes(c));
   const lanes = otherWing.length ? matrix.clone() : matrix;
@@ -577,6 +602,12 @@ export function runSiegeFormation(creep: Creep, task: WarTask): void {
       for (const c of group) c.move(direction);
       anchors[wing] = { x: next.x, y: next.y };
     }
+  } else if (path.incomplete && fighters.length && group.some(c => c.getActiveBodyparts(HEAL))) {
+    // 过墙后仍可能遇到只有一格宽的天然通道，使用与核心区相同的跟随策略。
+    const orders = new Map<Creep, Structure>();
+    const target = advanceInBreach(room, group, original, orders);
+    healAndShoot(group, room, target, orders);
+    return;
   } else if (!path.incomplete) {
     const adjacent = spawns.find((s) => leader.pos.isNearTo(s));
     if (adjacent) objective = cover(room, adjacent);

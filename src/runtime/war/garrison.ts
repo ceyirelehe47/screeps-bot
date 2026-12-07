@@ -1,3 +1,4 @@
+import { clearForGarrison } from "./garrisonPolicy";
 import { startWarRoom } from "./api";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { requestCombatObservation } from "@/runtime/powerBankObserver";
@@ -29,15 +30,6 @@ function matches(state: State, order: Order): boolean {
     state.reinforceFromHome === order.reinforceFromHome;
 }
 
-// 残墙、空 rampart 和民用重建者交给驻军。功能建筑或武装尚在时不撤主力。
-function cleared(room: Room, structures: Structure[]): boolean {
-  return !room.controller?.safeMode && !structures.some(s => s.structureType !== STRUCTURE_CONTROLLER &&
-    s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) &&
-    !room.find(FIND_HOSTILE_CREEPS).some(c => c.getActiveBodyparts(ATTACK) ||
-      c.getActiveBodyparts(RANGED_ATTACK) || c.getActiveBodyparts(HEAL)) &&
-    room.find(FIND_HOSTILE_POWER_CREEPS).length === 0;
-}
-
 function closeCampaign(task: WarTask, failed: boolean): void {
   if (task.status === "done" || task.status === "failed") return;
   for (const name of getTaskConfigNames(task)) {
@@ -54,14 +46,17 @@ function update(target: string, state: State, task?: WarTask): void {
   const room = Game.rooms[target];
   const expectedSource = state.reliefCreatedAt === undefined ? state.warSourceRoom : state.sourceRoom;
   const bound = task && task.targetRoom === target && task.sourceRoom === expectedSource &&
-    task.createdAt === (state.reliefCreatedAt ?? state.warCreatedAt) && task.reason === "manual" && !isPatrolTask(task);
+    task.createdAt === (state.siegeCreatedAt ?? state.reliefCreatedAt ?? state.warCreatedAt) && task.reason === "manual" && !isPatrolTask(task);
   // 只交接明确指定且已用尽的远征首队。手动停止、普通失败和第二次失败均不重启。
   const needsRelief = bound && state.reinforceFromHome && state.reliefCreatedAt === undefined &&
     state.sourceRoom !== state.warSourceRoom && task.oneShot && task.status === "failed" &&
     task.failReason === "generation_exhausted" && task.assetsReleasedAt !== undefined;
+  const nextSiege = bound && task.siegeAfter && task.siegeAfter.targetRoom !== target &&
+    state.siegeCreatedAt === undefined && !state.reinforceFromHome && task.oneShot &&
+    task.status === "failed" && task.failReason === "generation_exhausted" && task.assetsReleasedAt !== undefined;
   const active = state.activatedAt !== undefined;
   if (state.blocker === "target_changed") return;
-  if (!active && (!bound || (task.status === "failed" && !needsRelief))) {
+  if (!active && (!bound || (task.status === "failed" && !needsRelief && !nextSiege))) {
     delete state.clearSince;
     state.blocker = task?.status === "failed" ? "clear_failed" : "campaign_mismatch";
     return;
@@ -100,9 +95,19 @@ function update(target: string, state: State, task?: WarTask): void {
   const structures = room.find(FIND_HOSTILE_STRUCTURES);
   if (!active) {
     if (!task) return;
-    if (!cleared(room, structures)) {
+    if (!clearForGarrison(room, structures)) {
       delete state.clearSince;
       state.blocker = "clearing";
+      // 现役双人队用尽后仅建立候补任务。前一间房未由指定驻军接手时不占用出生队列和 Lab。
+      if (nextSiege && owner === state.enemyUsername && !controller.safeMode && Game.rooms[task.sourceRoom]?.controller?.my) {
+        const next = startWarRoom(target, task.sourceRoom, {
+          routeRooms: task.routeRooms, squad: "siege", oneShot: false,
+        });
+        if (typeof next !== "string") {
+          state.siegeCreatedAt = next.createdAt;
+          Memory.data!.war![target].siegeAfter = task.siegeAfter;
+        } else state.blocker = "relief_rejected";
+      }
       if (needsRelief && owner === state.enemyUsername && !controller.safeMode) {
         // 进入正常战役流程；储备、防御和实验室准入仍由原生产调度检查。
         const next = startWarRoom(target, state.sourceRoom, {

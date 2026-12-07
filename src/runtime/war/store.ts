@@ -59,6 +59,9 @@ export function registerWarSpawn(configName: string, creepName: string): void {
 }
 
 export interface WarTask {
+  /** 仅对明确指定前一场驻军凭证的一次性队伍启用接续。 */
+  siegeAfter?: { targetRoom: string; createdAt: number };
+  siegeEntry?: { from: string; side: ExitConstant; lane: number };
   siegeLaunched?: boolean;
   siegeWingCount?: 2 | 3;
   siegeExhausted?: ResourceConstant[];

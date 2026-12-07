@@ -27,6 +27,8 @@ import {
 } from "./siegeRoster";
 import { defaultWarMapRoute } from "./observation";
 import { requestCombatObservation } from "../powerBankObserver";
+import { chooseSiegeEntry } from "./siegeEntry";
+import { clearForGarrison, hasGarrison } from "./garrisonPolicy";
 import { setTaskStatus } from "./fsm";
 
 /** 只有持续的玩家攻城任务才自动扩大编组；显式战术和一次性出击保留原规模。 */
@@ -126,7 +128,14 @@ export function runSiegeCampaign(task: WarTask): void {
   const target = Game.rooms[task.targetRoom];
   task.order = target ? "engage" : "observe";
   if (!target || isDue("siege-observe:"+task.targetRoom, 10)) requestCombatObservation(task.targetRoom);
-  if (target && !target.find(FIND_HOSTILE_SPAWNS).length) {
+  const noSpawns = target && !target.find(FIND_HOSTILE_SPAWNS).length;
+  if (noSpawns && hasGarrison(task)) {
+    // 驻军有自己的连续视野确认期。最后一个 Spawn 消失后仍需处理剩余功能建筑与武装。
+    if (target.controller?.safeMode || clearForGarrison(target, target.find(FIND_HOSTILE_STRUCTURES))) {
+      task.order = "confirm";
+      return;
+    }
+  } else if (noSpawns) {
     task.order = "confirm";
     task.clearSince ??= Game.time;
     if (target.controller?.my || Game.time - task.clearSince >= 100) transitionWarTaskTerminal(task, "done", null);
@@ -164,6 +173,11 @@ export function runSiegeCampaign(task: WarTask): void {
     return { job, name, index, unit, units, successor };
   });
   const staging = (task.siegeStagingRoom ??= task.routeRooms?.[task.routeRooms.length - 2] ?? task.sourceRoom);
+  if (task.siegeEntry?.from !== staging) delete task.siegeEntry;
+  if (!task.siegeEntry && target && Game.rooms[staging] && !task.siegeLaunched &&
+      isDue("siege-entry:" + task.targetRoom, 17)) {
+    task.siegeEntry = chooseSiegeEntry(target, Game.rooms[staging]);
+  }
   assembleSiegeWings(
     task,
     members.flatMap((member) => member.units),
