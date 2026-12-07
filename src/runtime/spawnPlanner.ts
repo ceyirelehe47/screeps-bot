@@ -18,6 +18,7 @@ import { colonizationHarvesterPreSpawnThreshold } from "@/runtime/colonizationHa
 import { type CreepConfig } from "@/types/system";
 import { fixedBodyExceedsCapacity, isSpawnConfigEconomicallyBlocked } from "@/runtime/outboundMissionPolicy";
 import { getRoleSpawnIntent } from "@/runtime/spawnIntent";
+import { remoteGuardEnemy } from "@/runtime/remoteMiningMissionPolicy";
 
 const CARRIER_PRESPAWN_BUFFER_TICKS = 30;
 const UPGRADER_PRESPAWN_BUFFER_TICKS = 30;
@@ -571,6 +572,12 @@ function shouldQueueConfig(
     const guards = getConfigCreeps(configName, context);
     return guards.length === 0 || (guards.length === 1 && !guards[0].spawning &&
       (guards[0].ticksToLive ?? Infinity) <= (config.body?.length ?? 20) * CREEP_SPAWN_TIME + 100);
+  }
+
+  if (config.role === "remoteDefender" && remoteGuardEnemy(Memory.data?.remoteMining?.[config.args[0]])) {
+    const guards = getConfigCreeps(configName, context);
+    return guards.length === 0 || (guards.length === 1 && !guards[0].spawning &&
+      (guards[0].ticksToLive ?? Infinity) <= getSpawnTime(estimateSpawn, configName, context) + 100);
   }
 
   if (config.role === "remoteMiningReserver") {

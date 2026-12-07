@@ -332,6 +332,8 @@ declare global {
       allowedTransitRooms?: string[];
     }>;
     remoteMining?: {
+      /** 按外矿房名指定常驻防守，母房不匹配时不生效。 */
+      guardedRooms?: Record<string, { sourceRoom: string; enemyUsername: string }>;
       /** 允许在 RCL7 之前启动邻房外矿的母房。 */
       earlyRooms?: string[];
       enabled?: boolean;

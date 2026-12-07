@@ -10,8 +10,8 @@ const MEMORY_BRANCHES = {
   cfg: {
     declaration: "src/types/memory/cfg.d.ts",
     interfaceName: "ScreepsMemoryConfig",
-    // 新增独立市场 dryRun 配置；原市场配置与许可结构保持不变。
-    schemaFingerprint: "734d804686f0091012a9f8e536638d89b42e04498246d17263eadfb6b5d8d086",
+    // 外矿常驻防守按目标房、母房和玩家显式绑定。
+    schemaFingerprint: "3e3a4257649a51292f896adaa1e6119a6b1eab85f87c9ad7b8c6fd8935b8ebc6",
     imports: ["@/runtime/depositHarvest:DepositHarvestConfig", "@/runtime/market/policy:CompactMarketConfig", "@/types/system:RoomType"],
     fields: [
       "market",

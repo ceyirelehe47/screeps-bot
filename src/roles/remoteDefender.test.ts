@@ -9,6 +9,7 @@ jest.mock("@/runtime/cpuPhaseProfiler", () => ({
 }));
 
 import { remoteDefenderRole } from "@/roles/remoteDefender";
+import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { createMockPowerBankCreep, MockPos } from "@mock/powerBank";
 import type { RemoteMiningTask, RemoteDefenseReason } from "@/runtime/remoteMining";
 
@@ -120,12 +121,44 @@ describe("remoteDefenderRole", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     Game.time = 100;
+    Memory.cfg = {};
     (Memory as any).data = {};
     (global as any).RoomPosition = MockPos;
     setupMemory(setupTask("npc_invader"));
   });
 
   describe("combat actions", () => {
+    it("采矿恢复后继续前往同一外矿并在两矿之间待命，停止指令后按原逻辑回家", () => {
+      const task = setupTask();
+      task.containerPositions = { a:{x:31,y:24,roomName:TARGET_ROOM}, b:{x:45,y:44,roomName:TARGET_ROOM} };
+      setupMemory(task);
+      Memory.cfg = { remoteMining: { guardedRooms: { [TARGET_ROOM]: { sourceRoom: SOURCE_ROOM, enemyUsername: "TooAngel" } } } };
+      const role = remoteDefenderRole(TARGET_ROOM);
+      const next = makeCreep({ roomName: SOURCE_ROOM });
+      role.target(next);
+      expect(moveToTargetRoom).toHaveBeenCalledWith(next, TARGET_ROOM, undefined, expect.anything());
+      const guard = makeCreep({ hits: 1500, hitsMax: 1600 });
+      guard.room.find = jest.fn(() => []) as unknown as Room["find"];
+      role.target(guard);
+      expect(guard.heal).toHaveBeenCalledWith(guard);
+      expect(moveToTarget).toHaveBeenCalledWith(guard, expect.objectContaining({ x:38, y:34 }), 3, expect.objectContaining({ maxRooms:1 }));
+      delete Memory.cfg.remoteMining!.guardedRooms;
+      role.target(guard);
+      expect(moveToTargetRoom).toHaveBeenLastCalledWith(guard, SOURCE_ROOM, undefined, expect.anything());
+    });
+    it("点名防守只处理指定玩家和 Invader，混有第三方时不群攻", () => {
+      setupMemory(setupTask());
+      Memory.cfg = { remoteMining: { guardedRooms: { [TARGET_ROOM]: { sourceRoom: SOURCE_ROOM, enemyUsername: "TooAngel" } } } };
+      const guard = makeCreep();
+      const foe = makeHostile({ username:"TooAngel", x:27 });
+      const third = makeHostile({ username:"other", x:26 });
+      const invader = makeHostile({ username:"Invader", x:28 });
+      const hostiles = [third,foe,invader,makeHostile({ username:"TooAngel", x:28 })];
+      guard.room.find = jest.fn((kind: number) => kind === FIND_HOSTILE_CREEPS ? hostiles : []) as unknown as Room["find"];
+      remoteDefenderRole(TARGET_ROOM).target(guard);
+      expect(guard.rangedAttack).toHaveBeenCalledWith(foe);
+      expect(guard.rangedMassAttack).not.toHaveBeenCalled();
+    });
 
     it("uses rangedAttack on single target when fewer than 3 hostiles in range", () => {
       const hostile = makeHostile({

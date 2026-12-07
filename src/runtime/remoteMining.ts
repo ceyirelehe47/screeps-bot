@@ -10,6 +10,7 @@ import { getCreepConfigService, getMemoryService, getTickContextService } from "
 import { isOwnedManagedRoom } from "@/runtime/roomTypes";
 import { canStartOutboundMission } from "@/runtime/outboundMissionPolicy";
 import { requestRemoteObservation } from "@/runtime/powerBankObserver";
+import { remoteGuardEnemy } from "@/runtime/remoteMiningMissionPolicy";
 import { claimHeavyPlanningSlot, hasPlanningCpuHeadroom } from "@/runtime/planningCpuBudget";
 
 export type RemoteMiningStatus = "scouting" | "active" | "suspended" | "defending" | "abandoned";
@@ -478,15 +479,18 @@ function getOwnRemoteCreeps(task: RemoteMiningTask): Creep[] {
 /**
  * Determines whether a remote mining room requires active defense.
  *
- * Player aggression policy: player presence alone, regardless of body parts
- * (ATTACK, RANGED_ATTACK, HEAL, etc.), is NEVER sufficient to trigger a state
- * change. Only observed damage to our creeps or source containers (via hit
- * point snapshots) constitutes player aggression. This is a deliberate design
- * choice to avoid overreacting to passing players who are not attacking us.
+ * 普通外矿沿用受损证据，路过的玩家不触发停产。
+ * 指定常驻防守的外矿只对点名对手的有效近攻、远攻部件提前预警。
  */
 export function getActiveDefenseReason(room: Room, task: RemoteMiningTask): RemoteDefenseReason | null {
   if (hasNpcInvaderCreep(room)) {
     return "npc_invader";
+  }
+
+  const enemy = remoteGuardEnemy(task);
+  if (enemy && room.find(FIND_HOSTILE_CREEPS).some(c => c.owner?.username === enemy &&
+      (c.getActiveBodyparts(ATTACK) > 0 || c.getActiveBodyparts(RANGED_ATTACK) > 0))) {
+    return "player_aggression";
   }
 
   const ownCreeps = getOwnRemoteCreeps(task);
@@ -1330,6 +1334,11 @@ function upsertRemoteDefenderConfig(task: RemoteMiningTask): void {
   );
 }
 
+function reconcileActiveDefender(task: RemoteMiningTask): void {
+  if (remoteGuardEnemy(task)) upsertRemoteDefenderConfig(task);
+  else removeRemoteDefenderConfig(task.sourceRoom, task.targetRoom);
+}
+
 function removeRemoteDefenderConfig(sourceRoom: string, targetRoom: string): void {
   const configName = getRemoteDefenderConfigName(sourceRoom, targetRoom);
   removeRemoteConfig(configName);
@@ -1544,7 +1553,7 @@ export function processRemoteConfigLifecycle(
         taskLifecycle.transition(task, "active");
         clearRemoteDefenseState(task);
         task.updatedAt = Game.time;
-        removeRemoteDefenderConfig(task.sourceRoom, task.targetRoom);
+        reconcileActiveDefender(task);
         removeScoutConfigAndSpawnQueues(task.sourceRoom, task.targetRoom);
         return 0 as const;
       }
@@ -1573,7 +1582,8 @@ export function processRemoteConfigLifecycle(
             return 0 as const;
           }
 
-          if (task.defendingSince !== undefined && Game.time - task.defendingSince > 750) {
+          if (task.defendingSince !== undefined && Game.time - task.defendingSince > 750 &&
+              !(defenseReason === "player_aggression" && remoteGuardEnemy(task))) {
             suspendRemoteTask(task, "defense_timeout");
             cleanupRemoteConfigs(task, "all");
             removeScoutConfigAndSpawnQueues(task.sourceRoom, task.targetRoom);
@@ -1595,7 +1605,7 @@ export function processRemoteConfigLifecycle(
             taskLifecycle.transition(task, "active");
             clearRemoteDefenseState(task);
             task.updatedAt = Game.time;
-            removeRemoteDefenderConfig(task.sourceRoom, task.targetRoom);
+            reconcileActiveDefender(task);
             removeScoutConfigAndSpawnQueues(task.sourceRoom, task.targetRoom);
             return 0 as const;
           } else {
@@ -1606,6 +1616,7 @@ export function processRemoteConfigLifecycle(
           }
         }
       } else {
+        if (remoteGuardEnemy(task)) delete task.lastDefenseSafeAt;
         upsertScoutConfig(task.sourceRoom, task.targetRoom);
         upsertRemoteDefenderConfig(task);
         return 0 as const;
@@ -1653,9 +1664,7 @@ export function processRemoteConfigLifecycle(
       removeScoutConfigAndSpawnQueues(task.sourceRoom, task.targetRoom);
     }
 
-    // Defense configs with live creeps are first orphaned so the role can
-    // retire safely; later active ticks remove the config after the creep dies.
-    removeRemoteDefenderConfig(task.sourceRoom, task.targetRoom);
+    reconcileActiveDefender(task);
 
     upsertHarvesterConfigs(task);
     upsertCarrierConfigs(task);

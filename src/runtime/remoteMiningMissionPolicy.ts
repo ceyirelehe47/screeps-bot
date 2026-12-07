@@ -1,6 +1,16 @@
 import type { OutboundMissionOwner } from "@/runtime/outboundMissionRegistry";
 import type { RemoteMiningTask } from "@/runtime/remoteMining";
 
+/** 只复用该外矿已有的 defender:0，不跨越母房转移、暂停和弃矿。 */
+export function remoteGuardEnemy(task?: RemoteMiningTask): string | undefined {
+  if (!task || Memory.cfg?.remoteMining?.enabled === false ||
+      (task.status !== "active" && task.status !== "defending")) return;
+  const order = Memory.cfg?.remoteMining?.guardedRooms?.[task.targetRoom];
+  if (order?.sourceRoom !== task.sourceRoom || typeof order.enemyUsername !== "string") return;
+  const enemy = order.enemyUsername.trim();
+  if (enemy && enemy !== "Invader" && enemy !== "Source Keeper") return enemy;
+}
+
 export function remoteCivilianMustReturn(task: RemoteMiningTask): boolean {
   return Memory.cfg?.remoteMining?.enabled === false || task.status === "defending" || task.status === "suspended" || task.status === "abandoned";
 }
@@ -19,7 +29,7 @@ export const remoteMiningMissionOwner: OutboundMissionOwner = {
       if (job === "scout" && config.role === "scout") {
         ready = task.status !== "abandoned" && task.suspendReason !== "manual_war_pause" && task.suspendReason !== "source_room_invalid";
       } else if (job === "defender" && config.role === "remoteDefender") {
-        ready = task.status === "defending";
+        ready = task.status === "defending" || (!!remoteGuardEnemy(task) && name === `${home}:remoteMine:${target}:defender:0`);
       } else {
         ready = task.status === "active" && (
           job === "harvester" && config.role === "colonizerHarvester" ||

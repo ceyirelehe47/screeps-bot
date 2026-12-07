@@ -97,6 +97,31 @@ const resetScenarioWorld = () => {
 };
 
 describe("采矿持续补员回归", () => {
+  it("常驻外矿守军按孵化时间加行程提前补一只，新老交接不排第三只", () => {
+    resetScenarioWorld();
+    const room = createRoom("W1N57",8);
+    room.energyCapacityAvailable = room.energyAvailable = 12900;
+    const spawn = createSpawn(room,"guard-home");
+    Game.rooms[room.name] = room; Game.spawns[spawn.name] = spawn; addLiveCarrier(room);
+    const name = "W1N57:remoteMine:W2N57:defender:0";
+    Memory.cfg = { remoteMining: { guardedRooms: { W2N57: { sourceRoom:room.name,enemyUsername:"TooAngel" } } } };
+    Memory.data = { creepConfigs: { [name]: { role:"remoteDefender",args:["W2N57"],roomName:room.name } },
+      remoteMining: { W2N57: { sourceRoom:room.name,targetRoom:"W2N57",status:"active",sourceIds:["a","b"],
+        assignedAt:1,updatedAt:1 } } };
+    const actor = (id:string, ttl:number) => ({ name:id, room, memory:{ role:"remoteDefender",configName:name },
+      ticksToLive:ttl } as unknown as Creep);
+    Game.creeps.old = actor("old",251);
+    scheduleSpawnTasks();
+    expect(spawn.memory.spawnList).not.toContain(name);
+    Game.time++; resetRuntimeServices(); Game.creeps.old.ticksToLive = 250;
+    scheduleSpawnTasks();
+    expect(spawn.memory.spawnList).toContain(name);
+    consumeSpawnRequest(spawn,name);
+    Game.time++; resetRuntimeServices(); Game.creeps.next = actor("next",1490);
+    scheduleSpawnTasks();
+    expect(spawn.memory.spawnList).not.toContain(name);
+    Memory.cfg = {};
+  });
   it("本 tick 已接受但尚未出现在 spawning 的常驻单位不重复排队", () => {
     resetScenarioWorld();
     const room = createRoom("W6N1");

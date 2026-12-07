@@ -1,6 +1,7 @@
 import { retireCreep } from "@/runtime/retirement";
 import { getTickContextService } from "@/runtime/runtimeServices";
-import { issueMove } from "@/movement/traffic";
+import { issueMove, moveOffExit } from "@/movement/traffic";
+import { remoteGuardEnemy } from "@/runtime/remoteMiningMissionPolicy";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { getPositionAtDirection, isExitTile } from "@/movement/common";
 import type { RoleFactory } from "@/types/system";
@@ -28,11 +29,6 @@ function getDefenseReason(targetRoom: string): RemoteDefenseReason | null {
   const task = Memory.data?.remoteMining?.[targetRoom];
   if (!task || task.status !== "defending") return null;
   return task.defenseReason ?? null;
-}
-
-function isTaskDefending(targetRoom: string): boolean {
-  const task = Memory.data?.remoteMining?.[targetRoom];
-  return task?.status === "defending";
 }
 
 function getUsername(creep: Creep): string {
@@ -70,7 +66,11 @@ function isBoundaryBlockerTarget(creep: Creep, hostile: Creep, defenseReason: Re
   return defenseReason === "player_aggression";
 }
 
-function getEligibleTargets(creep: Creep, hostiles: Creep[], defenseReason: RemoteDefenseReason | null): Creep[] {
+function getEligibleTargets(creep: Creep, hostiles: Creep[], defenseReason: RemoteDefenseReason | null, guardEnemy?: string): Creep[] {
+  if (guardEnemy) {
+    return hostiles.filter(c => getUsername(c) === INVADER_USERNAME ||
+      (getUsername(c) === guardEnemy && [ATTACK, RANGED_ATTACK, HEAL, WORK, CLAIM].some(p => hasBodyPart(c, p))));
+  }
   const activeThreats = hostiles.filter((h) => isEligibleTarget(h, defenseReason));
   if (activeThreats.length > 0) {
     return activeThreats;
@@ -227,7 +227,11 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
       if (!resolvedTargetRoom) return false;
 
       const sourceRoom = getSourceRoomFromConfig(creep) ?? resolvedTargetRoom;
-      const defending = isTaskDefending(resolvedTargetRoom);
+      const task = Memory.data?.remoteMining?.[resolvedTargetRoom];
+      const guardEnemy = task && task.sourceRoom === sourceRoom &&
+        creep.memory.configName === `${sourceRoom}:remoteMine:${resolvedTargetRoom}:defender:0`
+        ? remoteGuardEnemy(task) : undefined;
+      const defending = task?.status === "defending" || !!guardEnemy;
 
       if (!defending && creep.room.name !== resolvedTargetRoom) {
         retireTowardSource(creep, sourceRoom);
@@ -235,6 +239,7 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
       }
 
       if (creep.room.name !== resolvedTargetRoom) {
+        if (guardEnemy && creep.hits < creep.hitsMax) creep.heal(creep);
         moveToTargetRoom(creep, resolvedTargetRoom, undefined, {
           plainCost: 2,
           swampCost: 10,
@@ -247,13 +252,25 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
       const defenseReason = getDefenseReason(resolvedTargetRoom);
 
       const hostiles: Creep[] = creep.room.find(FIND_HOSTILE_CREEPS);
-      const eligible = getEligibleTargets(creep, hostiles, defenseReason);
+      const eligible = getEligibleTargets(creep, hostiles, defenseReason, guardEnemy);
       const hostileTarget = pickTarget(creep, eligible);
       const target: RemoteDefenseTarget | null = hostileTarget ?? pickInvaderCoreTarget(creep, defenseReason);
 
       if (!target) {
         if (!defending) {
           retireTowardSource(creep, sourceRoom);
+        } else if (guardEnemy) {
+          if (creep.hits < creep.hitsMax) creep.heal(creep);
+          if (isExitTile(creep.pos)) moveOffExit(creep);
+          else {
+            const posts = Object.values(task?.containerPositions ?? {});
+            const hold = posts.length === 2 ? new RoomPosition(
+              Math.floor((posts[0].x + posts[1].x) / 2), Math.floor((posts[0].y + posts[1].y) / 2),
+              resolvedTargetRoom) : creep.room.controller?.pos;
+            if (hold && creep.pos.getRangeTo(hold) > 3) {
+              moveToTarget(creep, hold, 3, { maxRooms: 1, avoidExitTiles: true, reusePath: 15 });
+            }
+          }
         }
         return false;
       }
@@ -309,7 +326,7 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
 
       if (targetRange <= 3) {
         const eligibleInRange3 = eligible.filter((h) => creep.pos.getRangeTo(h.pos) <= 3);
-        if (defenseReason === "npc_invader_core") {
+        if (defenseReason === "npc_invader_core" || guardEnemy) {
           // Core clearance is always single-target, even while clearing an
           // Invader escort. Mass attack could damage unrelated player structures.
           creep.rangedAttack(target);
@@ -319,7 +336,7 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
           creep.rangedAttack(target);
         }
       } else {
-        moveToTarget(creep, target, 3, { reusePath: 5, avoidExitTiles: true });
+        moveToTarget(creep, target, 3, { reusePath: 5, avoidExitTiles: true, ...(guardEnemy ? { maxRooms: 1 } : {}) });
       }
 
       const shouldFleeMelee = hasBodyPart(target, ATTACK) && targetRange < 3;

@@ -143,6 +143,14 @@ describe("本房防御与储备的出征边界", () => {
     expect(getSpawnAdmission(home+":remoteMine:"+target+":defender:0",defender,home).allowed).toBe(true);
     Memory.data!.remoteMining[target].status = "active";
     expect(getSpawnAdmission(name,carrier,home).allowed).toBe(true);
+    const key = home+":remoteMine:"+target+":defender:0";
+    Memory.cfg = {};
+    expect(getSpawnAdmission(key,defender,home).allowed).toBe(false);
+    Memory.cfg.remoteMining = { guardedRooms: { [target]: { sourceRoom:home,enemyUsername:"TooAngel" } } };
+    expect(getSpawnAdmission(key,defender,home).allowed).toBe(true);
+    expect(getSpawnAdmission(key+"1",defender,home).allowed).toBe(false);
+    expect(getSpawnAdmission(key,defender,"W9N9").allowed).toBe(false);
+    Memory.cfg = {};
     expect(getSpawnAdmission(name,carrier,"W9N9").allowed).toBe(false);
     expect(getSpawnAdmission(name,{...carrier,roomName:undefined},home).allowed).toBe(false);
   });

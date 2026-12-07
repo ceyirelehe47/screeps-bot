@@ -307,6 +307,38 @@ describe("remote Invader Core clearance", () => {
     expect(task.safeSince).toBe(Game.time);
   });
 
+  it("指定对手仍有远攻时不计平静期；撤离后恢复采矿并保留同一个常驻岗位", () => {
+    setupSourceRoom();
+    const task = setupTask();
+    const key = getRemoteDefenderConfigName(task.sourceRoom, task.targetRoom);
+    const enemy = { owner: { username: "TooAngel" },
+      getActiveBodyparts: (p: BodyPartConstant) => Number(p === RANGED_ATTACK) } as Creep;
+    const room = Game.rooms.W1N0 = createVisibleTargetRoom("W1N0", { hostileCreeps: [enemy] });
+    Memory.cfg = { remoteMining: { guardedRooms: { W1N0: { sourceRoom: "W9N9", enemyUsername: "TooAngel" } } } };
+    expect(getActiveDefenseReason(room, task)).toBeNull();
+    const order = Memory.cfg.remoteMining!.guardedRooms!.W1N0;
+    order.sourceRoom = "W1N1"; order.enemyUsername = "Other";
+    expect(getActiveDefenseReason(room, task)).toBeNull();
+    order.enemyUsername = "TooAngel";
+    const step = () => { Game.time++; processRemoteConfigLifecycle(store, getRemoteMiningConfig()); };
+    step();
+    expect(task).toMatchObject({ status:"defending", defenseReason:"player_aggression" });
+    Game.time += 800; step();
+    expect(task.status).toBe("defending");
+    expect(task.lastDefenseSafeAt).toBeUndefined();
+    expect(Memory.data!.creepConfigs![key]?.roomName).toBe(task.sourceRoom);
+    setupTarget(); step();
+    delete Game.rooms.W1N0; step();
+    expect(task.lastDefenseSafeAt).toBeUndefined();
+    setupTarget(); step(); Game.time += 100; step(); step();
+    expect(task.status).toBe("active");
+    expect(Memory.data!.creepConfigs![key]?.roomName).toBe(task.sourceRoom);
+    expect(Object.values(Memory.data!.creepConfigs!).filter(c => c.role === "remoteDefender")).toHaveLength(1);
+    expect(Object.values(Memory.data!.creepConfigs!).some(c => c.role === "colonizerHarvester")).toBe(true);
+    delete Memory.cfg.remoteMining!.guardedRooms; step();
+    expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  });
+
   it("尚未核准矿源的侦察被母房防御中断，解禁后重新侦察并重启期限", () => {
     setupSourceRoom();
     const task = setupTask("suspended");
