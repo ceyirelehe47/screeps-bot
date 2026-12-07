@@ -12,7 +12,7 @@ import { isExitTile, isWalkableConstructionSite, isWalkableStructure } from "@/m
 import { cancelMoveIntent, getMoveIntentReceipt, hasMoveDestinationConflict, issueMove } from "@/movement/traffic";
 import { getCreepMovementState } from "@/movement/creepState";
 import { prepareWarCombatBoost } from "@/runtime/war/boostPreparation";
-import { constrainTowerDrainBreachPath, moveTowerDrainBorderAttack, runTowerDrainPair, towerDrainMovementPolicy } from "@/roles/towerDrainPair";
+import { activeDrainTactic, rememberDrainWall, constrainTowerDrainBreachPath, moveTowerDrainBorderAttack, runTowerDrainPair, towerDrainMovementPolicy } from "@/roles/towerDrainPair";
 import { measureCreepDecision, measureCreepIntent, measureSampledCpuPhase } from "@/runtime/cpuPhaseProfiler";
 import type { RoleFactory } from "@/types/system";
 import { canUseNeutralWallsAsWarObjectives, getCreepRebuildIgnoredStructures, isRebuildStructureRelevant } from "@/runtime/warRebuildScope";
@@ -860,7 +860,7 @@ export const meleeAttackerRole: RoleFactory = (
   boostTaskId?: string,
   encodedBoostCompounds?: string,
   partnerConfigName?: string,
-  tactic?: string,
+  configuredTactic?: string,
 ) => ({
   prepare: (creep): boolean => {
     synchronizeWarPartnerConfigName(creep, partnerConfigName);
@@ -868,6 +868,7 @@ export const meleeAttackerRole: RoleFactory = (
   },
   source: (creep): boolean => {
     synchronizeWarPartnerConfigName(creep, partnerConfigName);
+    const tactic = activeDrainTactic(creep, configuredTactic);
     if ((tactic === "towerDrainDuo" || tactic === "t3TowerDrainDuo") && targetRoom && runTowerDrainPair(creep, targetRoom, partnerConfigName ?? "", tactic === "t3TowerDrainDuo")) return false;
     if (targetRoom && waitForWarHealerFormation(creep, targetRoom, encodedRouteRooms)) {
       attackAdjacentHostileOnRoute(creep);
@@ -883,6 +884,7 @@ export const meleeAttackerRole: RoleFactory = (
   },
   target: (creep): boolean => {
     synchronizeWarPartnerConfigName(creep, partnerConfigName);
+    const tactic = activeDrainTactic(creep, configuredTactic);
     if ((tactic === "towerDrainDuo" || tactic === "t3TowerDrainDuo") && targetRoom && runTowerDrainPair(creep, targetRoom, partnerConfigName ?? "", tactic === "t3TowerDrainDuo")) return false;
     if (targetRoom && waitForWarHealerFormation(creep, targetRoom, encodedRouteRooms)) {
       attackAdjacentHostileOnRoute(creep);
@@ -918,6 +920,7 @@ export const meleeAttackerRole: RoleFactory = (
       if (plannedBreach) {
         creep.memory._warBreachTargetId = plannedBreach.id;
         const breachCode = measureCreepIntent(() => creep.attack(plannedBreach));
+        if (breachCode === OK && tactic === "t3TowerDrainDuo") rememberDrainWall(creep, plannedBreach);
         if (breachCode === ERR_NOT_IN_RANGE) {
           moveWarAttackerToTarget(creep, plannedBreach, 1, targetMoveOptions, (tactic === "towerDrainDuo" || tactic === "t3TowerDrainDuo"));
         }
@@ -931,6 +934,7 @@ export const meleeAttackerRole: RoleFactory = (
     }
 
     const code = measureCreepIntent(() => creep.attack(target));
+    if (code === OK && tactic === "t3TowerDrainDuo" && "structureType" in target) rememberDrainWall(creep, target);
     if (code === ERR_NOT_IN_RANGE) {
       const verifiedOptions = approach?.path ? {
         ...targetMoveOptions,

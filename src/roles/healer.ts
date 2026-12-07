@@ -6,7 +6,7 @@ import { getRefillableHostileTowers } from "@/runtime/combatTowerThreat";
 import { warPartner } from "@/roles/warPartner";
 import { clearMovementState, moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { prepareWarCombatBoost } from "@/runtime/war/boostPreparation";
-import { runTowerDrainPair } from "@/roles/towerDrainPair";
+import { activeDrainTactic, runTowerDrainPair } from "@/roles/towerDrainPair";
 import {
   followMovingWarAttacker,
   isWarCounterstrikeCoordinationValid,
@@ -158,7 +158,7 @@ export const healerRole: RoleFactory = (
   boostTaskId?: string,
   encodedBoostCompounds?: string,
   partnerConfigName?: string,
-  tactic?: string,
+  configuredTactic?: string,
 ) => ({
   prepare: (creep): boolean => {
     synchronizeWarPartnerConfigName(creep, partnerConfigName);
@@ -166,6 +166,7 @@ export const healerRole: RoleFactory = (
   },
   source: (creep): boolean => {
     synchronizeWarPartnerConfigName(creep, partnerConfigName);
+    const tactic = activeDrainTactic(creep, configuredTactic);
     if ((tactic === "towerDrainDuo" || tactic === "t3TowerDrainDuo") && targetRoom && runTowerDrainPair(creep, targetRoom, partnerConfigName ?? "", tactic === "t3TowerDrainDuo")) return false;
     if (targetRoom && moveWithWarAttackerFormation(creep, targetRoom, encodedRouteRooms, (tactic === "towerDrainDuo" || tactic === "t3TowerDrainDuo"))) return false;
 
@@ -178,6 +179,7 @@ export const healerRole: RoleFactory = (
   },
   target: (creep): boolean => {
     synchronizeWarPartnerConfigName(creep, partnerConfigName);
+    const tactic = activeDrainTactic(creep, configuredTactic);
     if ((tactic === "towerDrainDuo" || tactic === "t3TowerDrainDuo") && targetRoom && runTowerDrainPair(creep, targetRoom, partnerConfigName ?? "", tactic === "t3TowerDrainDuo")) return false;
     if (targetRoom && moveWithWarAttackerFormation(creep, targetRoom, encodedRouteRooms, (tactic === "towerDrainDuo" || tactic === "t3TowerDrainDuo"))) return false;
 

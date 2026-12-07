@@ -128,9 +128,17 @@ export function runSharedWarSquads(store: Record<string, WarTask>): Set<WarTask>
         continue;
       }
       if ((task.squad === "t3Duo" || task.boostTier === "t3") && isNpcWarTarget(room)) {
+        // 入口能站稳不代表核心也能站稳。仍有塔或武装守军时，不拆散已经进房的完整 T3 队。
+        const deployed = task.activeGeneration?.phase === "deployed" &&
+          Object.values(task.activeGeneration.configNames).every(name => getLiveCreepsByConfig(name)
+            .some(c => !c.spawning && c.room.name === room.name));
+        const fighting = deployed && (room.find(FIND_HOSTILE_STRUCTURES).some(s => s.structureType === STRUCTURE_TOWER) ||
+          room.find(FIND_HOSTILE_CREEPS).some(c => c.body?.some(part =>
+            part.hits > 0 && (part.type === ATTACK || part.type === RANGED_ATTACK || part.type === HEAL))) ||
+          room.find(FIND_HOSTILE_POWER_CREEPS).length > 0);
         const decision = assessUnboostedNpc(room, task.routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, Game.rooms[task.sourceRoom]?.energyCapacityAvailable);
-        if (decision.sufficient) {
-          // 无强化优先也覆盖现役选择；只有新鲜能力证据充足才撤回旧T3。
+        if (decision.sufficient && !fighting) {
+          // 无威胁时仍优先无强化。
           retireSharedCombat(task);
           task.squad = "towerDrainDuo";
           delete task.boostTier;

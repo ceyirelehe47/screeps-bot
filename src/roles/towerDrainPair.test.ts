@@ -5,7 +5,7 @@ jest.mock("@/runtime/cpuPhaseProfiler", () => ({
 jest.mock("@/movement/traffic", () => ({ ...jest.requireActual("@/movement/traffic"), moveOffExit: jest.fn(() => OK) }));
 
 import { towerDrainSustain } from "@/roles/towerDrainSustain";
-import { constrainTowerDrainBreachPath, runTowerDrainPair, towerDrainPairRange, towerDrainMovementPolicy, type TowerDrainPairState } from "@/roles/towerDrainPair";
+import { activeDrainTactic, rememberDrainWall, constrainTowerDrainBreachPath, runTowerDrainPair, towerDrainPairRange, towerDrainMovementPolicy, type TowerDrainPairState } from "@/roles/towerDrainPair";
 import { setupPathFinderGlobal } from "@mock/movement";
 import { meleeAttackerRole } from "@/roles/meleeAttacker";
 import * as meleeModule from "@/roles/meleeAttacker";
@@ -117,6 +117,48 @@ describe("towerDrainDuo 公共战术门", () => {
     moveToTarget.mockImplementation(() => OK);
     Object.assign(global, { RoomPosition: MockPos });
     Game.map = { describeExits: jest.fn((name: string) => name === TARGET ? { [LEFT]: RETREAT } : name === RETREAT ? { [RIGHT]: TARGET } : {}), getRoomTerrain: jest.fn(() => ({ get: jest.fn(() => 0) })) } as unknown as GameMap;
+  });
+
+  it.each([true,false])("斜穿墙角时锁定同格新墙，踩过工地后两人确认进房才转常规 T3，治疗先行=%s", greenFirst => {
+    const stone = (x:number,y:number,hits:number,id:string) => ({
+      id, structureType: STRUCTURE_WALL, pos: new MockPos(x,y,TARGET), hits,
+    }) as unknown as StructureWall;
+    const wall = stone(2,2,1,"old");
+    const structures: Structure[] = [wall,stone(2,3,2000000,"side"),stone(3,2,2000000,"top"),tower("far",1000,28,20)];
+    const { attacker, healer, target } = t3Pair(false,structures);
+    const north = "E3N58";
+    Game.rooms[north] = room(north);
+    Game.map.describeExits = (name: string) => name === TARGET ? { [TOP]: north } : { [BOTTOM]: TARGET };
+    const site = { structureType:STRUCTURE_WALL, pos:wall.pos, progress:0, progressTotal:1 };
+    const find = target.find;
+    target.find = ((type: FindConstant) => type === FIND_HOSTILE_CONSTRUCTION_SITES && !structures.includes(wall)
+      ? [site] : find(type)) as Room["find"];
+    attacker.pos = new MockPos(3,1,TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(4,1,TARGET) as unknown as RoomPosition;
+    Object.assign(attacker.memory._warTowerDrain!, {strictT3:true, phase:"breaching", exitDirection:TOP, retreatRoom:north,
+      attackerEntry:{x:3,y:0}, healerEntry:{x:4,y:0}});
+    const advance = deferredBorderFrame([attacker,healer]);
+    const frame = () => {
+      for (const c of greenFirst ? [healer,attacker] : [attacker,healer]) {
+        expect(runTowerDrainPair(c,TARGET,c === healer ? RED_CONFIG : GREEN_CONFIG,true)).toBe(true);
+      }
+      advance();
+    };
+    rememberDrainWall(attacker,wall);
+    structures[0] = stone(2,2,1,"rebuilt");
+    frame();
+    expect(attacker.attack).toHaveBeenCalledWith(structures[0]);
+    expect(attacker.pos.x).toBe(3);
+    structures.shift();
+    frame();
+    expect([attacker.pos.x,attacker.pos.y,healer.pos.x,healer.pos.y]).toEqual([2,2,3,1]);
+    expect(activeDrainTactic(attacker,"t3TowerDrainDuo")).toBe("t3TowerDrainDuo");
+    frame();
+    expect([attacker.pos.x,attacker.pos.y,healer.pos.x,healer.pos.y]).toEqual([3,3,2,2]);
+    expect(activeDrainTactic(healer,"t3TowerDrainDuo")).toBeUndefined();
+    expect(activeDrainTactic(attacker,"t3TowerDrainDuo")).toBeUndefined();
+    attacker.hits = 3000;
+    expect(activeDrainTactic(healer,"t3TowerDrainDuo")).toBe("t3TowerDrainDuo");
   });
 
   it.each([true, false])("搭档仍在生成时保持 partner_missing 等待/撤回，当前为攻击兵=%s", red => {

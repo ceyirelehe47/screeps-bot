@@ -168,6 +168,22 @@ describe("三个NPC目标共享一支清剿小队", () => {
     expect(Object.values(Memory.data!.creepConfigs!).filter((config) => config.role === "claimer")).toHaveLength(0);
   });
 
+  it("入口估算已经够用时，仍保留在有塔核心作战的现役 T3 双人队", () => {
+    installExistingPairs();
+    const id = Object.keys(Memory.cfg!.warRebuildWatch!)[0];
+    Memory.runtime!.warRebuildWatch = { [id]: { clearedRooms: [], targets: {}, sharedSquadOwner: "E3N53" } };
+    const tower = { id:"empty-tower", structureType:STRUCTURE_TOWER, owner:{username:"TooAngel"},
+      pos:new MockPos(34,32,"E3N53"), store:{getUsedCapacity: () => 0} } as unknown as StructureTower;
+    Game.rooms.E3N53 = createTargetRoom([], [tower], [], "E3N53");
+    Game.rooms.E3N53.controller!.owner = {username:"TooAngel"};
+    Game.rooms.E3N53.controller!.level = 8;
+    const generation = Memory.data!.war!.E3N53.activeGeneration;
+    runWarControl();
+    expect(Memory.data!.war!.E3N53.squad).toBe("t3Duo");
+    expect(Memory.data!.war!.E3N53.activeGeneration).toBe(generation);
+    for (const role of ["red","green"]) expect(Game.creeps[`E3N53-${role}`].memory._warDetached).toBeUndefined();
+  });
+
   it("当前唯一现役为T3且无威胁时回收它，重新只生产一份无强化队", () => {
     installExistingPairs();
     const id = Object.keys(Memory.cfg!.warRebuildWatch!)[0];

@@ -37,6 +37,8 @@ export interface TowerDrainPairState {
   entrySelectedAt?: number;
   /** 危险撤回后在源房内侧连续确认安全，两个角色共用同一时间戳。 */
   entrySafeSince?: number;
+  wallGap?: { x: number; y: number; until: number };
+  assault?: true;
 }
 
 const MOVE_OPTIONS = { profile: "formation", plainCost: 2, swampCost: 8, reusePath: 3, maxRooms: 1, ignoreCreeps: false, avoidExitTiles: false } as const;
@@ -672,6 +674,80 @@ function inwardStep(attacker: Creep, healer: Creep, state: TowerDrainPairState, 
   return undefined;
 }
 
+function inwardDepth(side: DirectionConstant, p: EntryTile): number {
+  return side === LEFT ? p.x : side === RIGHT ? 49 - p.x : side === TOP ? p.y : 49 - p.y;
+}
+
+/** 只记录本队实际打过的入口墙坐标。重建会更换 ID，不能靠旧结构 ID 找回缺口。 */
+export function rememberDrainWall(creep: Creep, wall: Structure): void {
+  const state = creep.memory._warTowerDrain;
+  if (!state?.strictT3 || state.phase !== "breaching" || !state.exitDirection ||
+      state.targetRoom !== creep.room.name || wall.structureType !== STRUCTURE_WALL ||
+      !creep.pos.isNearTo(wall.pos) || inwardDepth(state.exitDirection, wall.pos) > 4 ||
+      inwardDepth(state.exitDirection, wall.pos) <= inwardDepth(state.exitDirection, creep.pos)) return;
+  state.wallGap = { x: wall.pos.x, y: wall.pos.y, until: Game.time + 12 };
+}
+
+/** 两人实际越过同一道墙才切换为本代常规 T3 进攻。失联、低血或离房仍由耗塔状态机接管。 */
+export function activeDrainTactic(creep: Creep, configured?: string): string | undefined {
+  const state = creep.memory._warTowerDrain;
+  if (configured !== "t3TowerDrainDuo" || !state?.strictT3 || !(state.wallGap || state.assault)) return configured;
+  const partner = warPartner(creep);
+  if (!partner || creep.room.name !== state.targetRoom || partner.room.name !== state.targetRoom ||
+      !creep.pos.isNearTo(partner.pos) || [creep,partner].some(c => c.hits <= c.hitsMax * RETREAT_RATIO)) {
+    delete state.assault;
+    delete state.wallGap;
+    return configured;
+  }
+  if (state.assault) return undefined;
+  const gap = state.wallGap!, side = state.exitDirection;
+  const [red,green] = creep.memory.role === "meleeAttacker" ? [creep,partner] : [partner,creep];
+  if (!side || Game.time > gap.until || range(green.pos,gap) !== 0 || !range(red.pos,gap) ||
+      inwardDepth(side,red.pos) <= inwardDepth(side,gap)) return configured;
+  state.assault = true;
+  delete state.wallGap;
+  publish(state,red,green);
+  return undefined;
+}
+
+/** 单格缺口不能用并排行军判定。攻击手可斜穿，治疗只跟到攻击手腾出的原格。 */
+function followWallGap(creep: Creep, red: Creep, green: Creep, state: TowerDrainPairState, pressure: PairPressure): boolean {
+  const room = red.room, side = state.exitDirection!;
+  const depth = (p: EntryTile) => inwardDepth(side,p);
+  if (state.wallGap && (state.wallGap.until < Game.time || range(state.wallGap,red.pos) > 1)) delete state.wallGap;
+  if (!state.wallGap && depth(red.pos) <= 3 && room.controller?.owner && !room.controller.my) {
+    const site = room.find(FIND_HOSTILE_CONSTRUCTION_SITES).find(s => s.structureType === STRUCTURE_WALL &&
+      range(s.pos,red.pos) === 1 && depth(s.pos) > depth(red.pos));
+    const rebuilt = site ?? room.find(FIND_STRUCTURES).find(s => s.structureType === STRUCTURE_WALL && s.hits === 1 &&
+      range(s.pos,red.pos) === 1 && depth(s.pos) > depth(red.pos));
+    if (rebuilt) state.wallGap = { x: rebuilt.pos.x, y: rebuilt.pos.y, until: Game.time + 12 };
+  }
+  const gap = state.wallGap;
+  if (!gap || room.controller?.safeMode) return false;
+  const barriers = room.find(FIND_STRUCTURES).filter(s => range(s.pos,gap) === 0 && !isWalkableStructure(s));
+  if (barriers.length) {
+    if (barriers.length !== 1 || barriers[0].structureType !== STRUCTURE_WALL || !red.pos.isNearTo(barriers[0].pos)) return false;
+    if (creep === red && measureCreepIntent(() => red.attack(barriers[0])) === OK) gap.until = Game.time + 12;
+    return true;
+  }
+  const inside = range(red.pos,gap) === 0;
+  const choices: EntryTile[] = [];
+  if (!inside) choices.push(gap);
+  else {
+    for (let x = gap.x - 1; x <= gap.x + 1; x++) for (let y = gap.y - 1; y <= gap.y + 1; y++) {
+      if (depth({x,y}) > depth(gap)) choices.push({x,y});
+    }
+    choices.sort((a,b) => Math.abs(25-a.x)+Math.abs(25-a.y)-Math.abs(25-b.x)-Math.abs(25-b.y));
+  }
+  const others = [...room.find(FIND_CREEPS), ...room.find(FIND_POWER_CREEPS)];
+  const next = choices.find(p => p.x > 0 && p.x < 49 && p.y > 0 && p.y < 49 &&
+    walkable(room.name,p,room) && !others.some(c => c.pos && range(c.pos,p) === 0) && pressure(p,red.pos).safe);
+  if (!next) return false;
+  const at = creep === red ? next : red.pos;
+  moveAcross(creep,creep.pos.getDirectionTo(new RoomPosition(at.x,at.y,room.name)));
+  return true;
+}
+
 function leaveBreachExit(creep: Creep, attacker: Creep, healer: Creep, state: TowerDrainPairState,
   pressure?: PairPressure, sustain?: ReturnType<typeof towerDrainSustain>): boolean {
   const atEdge = (member: Creep): boolean => member.pos.x === 0 || member.pos.x === 49 || member.pos.y === 0 || member.pos.y === 49;
@@ -867,6 +943,11 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
       return true;
     }
     if (leaveBreachExit(creep, attacker, healer, state, pressure, sustain)) { publish(state, attacker, healer); return true; }
+    if (strictT3 && pressure && followWallGap(creep, attacker, healer, state, pressure)) {
+      delete state.blocker;
+      publish(state, attacker, healer);
+      return true;
+    }
     state.blocker = undefined;
     publish(state, attacker, healer);
     return false;

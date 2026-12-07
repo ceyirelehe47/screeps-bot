@@ -86,11 +86,29 @@ export function enterSiegeRoom(room: Room, group: Creep[], task: WarTask, wing: 
   const barrier = room.lookForAt(LOOK_STRUCTURES, gate.x, gate.y).find(s => !isWalkableStructure(s));
   const queue = group.filter(c => depthOf(entry,c.pos) < 2).sort((a,b) => index(a) - index(b));
   const end = (c: Creep) => at(index(c) < 2 ? 4 : 3, index(c) % 2);
+  const along = (c: Creep) => (entry.side === FIND_EXIT_LEFT || entry.side === FIND_EXIT_RIGHT ? c.pos.y : c.pos.x) - entry.lane;
+  const occupied = (i: number) => {
+    const p = at(1,i);
+    return room.lookForAt(LOOK_CREEPS,p.x,p.y).length || room.lookForAt(LOOK_POWER_CREEPS,p.x,p.y).length;
+  };
+  const lineFull = group.length === 4 && group.every(c => depthOf(entry,c.pos) === 1 && along(c) >= -1 && along(c) <= 2);
+  const claimed = new Set<number>();
   for (const c of group) {
     const depth = depthOf(entry,c.pos);
     // 恢复旧编队或绕行后可能从远处进入同一条狭道。只沿内侧移动，不能借边界绕过队友。
     if (depth === 0 || (depth === 1 && barrier)) {
-      const line = at(1,index(c)-1);
+      if (lineFull) continue;
+      let offset = index(c)-1;
+      if (depth === 0) {
+        // 实际过界位置可能偏离预定入口。优先离开边界，避免跟随者反复撞向被占的指定格。
+        const lane = along(c);
+        const free = [lane,lane-1,lane+1].filter(i => !claimed.has(i) && !occupied(i))
+          .sort((a,b) => Math.abs(a-offset)-Math.abs(b-offset))[0];
+        if (free === undefined) continue;
+        claimed.add(free);
+        offset = free;
+      }
+      const line = at(1,offset);
       const pos = new RoomPosition(line.x,line.y,room.name);
       if (!c.fatigue && !c.pos.isEqualTo(pos)) c.move(c.pos.getDirectionTo(pos));
     }

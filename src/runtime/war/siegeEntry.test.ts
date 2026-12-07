@@ -77,3 +77,21 @@ it("先离开边线并锁定同一堵墙，打通一格后逐帧穿过，四人�
   expect(campaign.siegeAnchors?.[0]).toEqual({x:45,y:6});
   expect(campaign.siegeFormationOrder?.[0]).toEqual([1,3,0,2]);
 });
+
+it("治疗偏到边界且指定格被占时斜进唯一空格，已在内侧成列时不再绕边", () => {
+  const group = members(target,48);
+  const wall = { structureType:STRUCTURE_WALL, hits:320701 };
+  const room = {name:target,lookForAt:(kind:string,x:number,y:number) => {
+    if (kind === LOOK_CREEPS) return group.filter(c => c.pos.x === x && c.pos.y === y);
+    return kind === LOOK_STRUCTURES && x === 47 && y === 6 ? [wall] : [];
+  }} as unknown as Room;
+  group.forEach((c,i) => Object.assign(c,{room,pos:new MockPos(i===1?49:48,[5,7,6,7][i],target)}));
+  const campaign = task();
+  enterSiegeRoom(room,group,campaign,0,entry);
+  expect(group[1].move).toHaveBeenCalledWith(BOTTOM_LEFT);
+  Object.assign(group[1],{pos:new MockPos(48,8,target)});
+  (group[1].move as jest.Mock).mockClear();
+  enterSiegeRoom(room,group,campaign,0,entry);
+  expect(group[1].move).not.toHaveBeenCalled();
+  expect(group[1].moveTo).not.toHaveBeenCalled();
+});
