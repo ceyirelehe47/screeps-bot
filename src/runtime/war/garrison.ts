@@ -106,6 +106,16 @@ function update(target: string, state: State, task?: WarTask): void {
     return;
   }
   const structures = room.find(FIND_HOSTILE_STRUCTURES);
+  // 已接防的房间也可能重新开启安全模式。先撤掉普通驻军和本监视器的补剿，
+  // 待重新取得无保护视野后，再按塔的实际情况恢复相应生产。
+  if (active && controller.safeMode) {
+    if (state.blocker !== "safe_mode") recall(state, target);
+    if (task && task.status !== "done" && task.status !== "failed" && isWatchedRebuild(task, state)) {
+      closeCampaign(task, false);
+    }
+    state.blocker = "safe_mode";
+    return;
+  }
   if (!active) {
     if (!task) return;
     if (!clearForGarrison(room, structures)) {

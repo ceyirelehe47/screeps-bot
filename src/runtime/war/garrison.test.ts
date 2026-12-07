@@ -192,6 +192,47 @@ it("驻军遇塔暂停，移除配置后清理出生队列与状态", () => {
   expect(Memory.data!.creepConfigs![key]).toBeUndefined();
   expect(Memory.runtime!.warGarrisons![target]).toBeUndefined();
 });
+it("已接管房间安全模式下撤队、清排队并停补剿，失去视野不重启，保护结束后复查原塔", () => {
+  step(20);
+  const guard = { name: "g", room: Game.rooms[target], memory: { configName: key, role: "warGuard" } } as unknown as Creep;
+  Game.creeps.g = guard; Memory.creeps.g = guard.memory;
+  const sp = Game.spawns.s = { name: "s", room: Game.rooms[home], memory: { spawnList: [key,"other"] } } as unknown as StructureSpawn;
+  const old = Memory.data!.war![target] = { ...task(target), createdAt: Game.time, sourceRoom: home, rebuildIgnoreStructureIds: [] };
+  Memory.cfg!.warRebuildWatch = { watch: { sourceRoom: order.warSourceRoom, targetRooms: [target], enemyUsername: enemy, intervalTicks: 10 } };
+  Memory.runtime!.warRebuildWatch = { watch: { armedAt: 100, clearedRooms: [target], targets: {
+    [target]: { lastTriggeredAt: Game.time, lastTriggeredEvidenceIds: ["structure:tower"] },
+  } } };
+  const guarded = station(target, [Object.assign(structure(STRUCTURE_TOWER), { id:"tower" })]);
+  Object.assign(guarded.controller!, { safeMode: 2 });
+  Game.rooms[target] = guarded;
+  const tick = () => { step(); runWarRebuildWatches(Memory.data!.war!); };
+  tick();
+  expect(old.status).toBe("done");
+  expect(guard.memory._recycleToRoom).toBe(home);
+  expect(sp.memory.spawnList).toEqual(["other"]);
+  expect(Memory.runtime!.warGarrisons![target].blocker).toBe("safe_mode");
+  expect(Memory.runtime!.warRebuildWatch!.watch.targets[target].nextObservationAt).toBe(Game.time+2);
+  delete Game.rooms[target]; tick(); tick();
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  expect(Memory.data!.war![target]).toBe(old);
+  Game.rooms[target] = guarded;
+  Object.assign(guarded.controller!, { safeMode: undefined });
+  tick(); tick();
+  expect(Memory.data!.war![target]).toMatchObject({ sourceRoom: home, status:"staging", squad:"t3Duo" });
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+});
+
+it("保护期内即便塔已消失也不补普通驻军，解禁后恢复原岗位", () => {
+  step(20);
+  Object.assign(Game.rooms[target].controller!, { safeMode: 8 });
+  step(3);
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  expect(Memory.runtime!.warGarrisons![target].blocker).toBe("safe_mode");
+  Object.assign(Game.rooms[target].controller!, { safeMode: undefined });
+  step();
+  expect(Memory.data!.creepConfigs![key].roomName).toBe(home);
+});
+
 it("第三方换主立即退役，失去原目标身份后不自动重开", () => {
   step(20);
   Game.rooms[target].controller!.owner = { username: "new" }; step();

@@ -43,6 +43,7 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
         state?.activatedAt === undefined || state.warCreatedAt !== order.warCreatedAt ||
         state.sourceRoom !== home || state.enemyUsername !== enemy || state.warSourceRoom !== order.warSourceRoom ||
         state.viaRoom !== order.viaRoom || state.blocker === "invalid_route" ||
+        state.blocker === "safe_mode" || room?.controller?.safeMode ||
         !Game.rooms[home]?.controller?.my || state.blocker === "tower_rebuilt" ||
         room && (!room.controller || room.controller.my || owner && owner !== enemy)) {
       retireCreep(creep, { owner: "war", mode: "recycle", roomName: home });

@@ -37,6 +37,12 @@ export function runWarRebuildWatches(store: Record<string, WarTask>): void {
         runtime.warGarrisons?.[name];
       const stationed = guard?.activatedAt !== undefined && guard.enemyUsername === config.enemyUsername;
       if (stationed && guard.blocker !== "tower_rebuilt") {
+        // 保护期之前的塔可能原样留存，解禁后仍需重新核对，不能被旧基线吞掉。
+        if (guard.blocker === "safe_mode") {
+          if (target.lastTriggeredEvidenceIds?.length !== 0) target.lastTriggeredEvidenceIds = [];
+          const remaining = Game.rooms[name]?.controller?.safeMode;
+          if (remaining) target.nextObservationAt = Game.time + remaining;
+        }
         target.blocker = "garrison";
         delete target.pendingObservationAt;
         continue;
