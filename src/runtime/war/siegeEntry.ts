@@ -88,7 +88,12 @@ export function enterSiegeRoom(room: Room, group: Creep[], task: WarTask, wing: 
   const end = (c: Creep) => at(index(c) < 2 ? 4 : 3, index(c) % 2);
   for (const c of group) {
     const depth = depthOf(entry,c.pos);
-    if (depth === 0 || (depth === 1 && barrier)) go(c, at(1,index(c)-1));
+    // 恢复旧编队或绕行后可能从远处进入同一条狭道。只沿内侧移动，不能借边界绕过队友。
+    if (depth === 0 || (depth === 1 && barrier)) {
+      const line = at(1,index(c)-1);
+      const pos = new RoomPosition(line.x,line.y,room.name);
+      if (!c.fatigue && !c.pos.isEqualTo(pos)) c.move(c.pos.getDirectionTo(pos));
+    }
     else if (depth === 1) {
       const i = queue.indexOf(c);
       go(c, !i && c.pos.isNearTo(new RoomPosition(gate.x,gate.y,room.name)) ? gate : at(1,Math.max(0,i-1)));

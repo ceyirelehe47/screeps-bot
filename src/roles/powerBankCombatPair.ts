@@ -230,6 +230,8 @@ function refreshPairQueries(): void {
   pairQueryContext = context; pairQueryCreeps = Game.creeps; pairQueryPowerCreeps = Game.powerCreeps;
   pairTileChecks = new WeakMap(); pairOccupants = new Map();
   for (const creep of [...getTickContextService().getAllCreeps(), ...Object.values(Game.powerCreeps || {}).filter((actor) => actor.ticksToLive != null)]) {
+    // 当前帧没有地图坐标的单位不占格，不能让单个缺失位置中断全部编队的移动。
+    if (!creep.pos) continue;
     const key = pairPositionKey(creep.pos), list = pairOccupants.get(key);
     if (list) list.push(creep); else pairOccupants.set(key, [creep]);
   }
@@ -279,7 +281,7 @@ function isPairTileOpen(pos: PairPosition, pair: PowerBankPairContext): boolean 
       occupants.push(...room.lookForAt(LOOK_CREEPS, pos.x, pos.y));
       occupants.push(...room.lookForAt(LOOK_POWER_CREEPS, pos.x, pos.y));
     }
-    tile = { room, staticOpen, occupants: occupants.filter(creep => creep !== pair.attacker && creep !== pair.healer && samePairPosition(creep.pos, pos)) };
+    tile = { room, staticOpen, occupants: occupants.filter(creep => creep !== pair.attacker && creep !== pair.healer && creep.pos && samePairPosition(creep.pos, pos)) };
     cache.values.set(key, tile);
   }
   return tile.staticOpen && !tile.occupants.some(creep => !isBlockerActivelyMoving(creep));

@@ -174,7 +174,7 @@ export function runSiegeCampaign(task: WarTask): void {
   });
   const staging = (task.siegeStagingRoom ??= task.routeRooms?.[task.routeRooms.length - 2] ?? task.sourceRoom);
   if (task.siegeEntry?.from !== staging) delete task.siegeEntry;
-  if (!task.siegeEntry && target && Game.rooms[staging] && !task.siegeLaunched &&
+  if (!task.siegeEntry && target && Game.rooms[staging] &&
       isDue("siege-entry:" + task.targetRoom, 17)) {
     task.siegeEntry = chooseSiegeEntry(target, Game.rooms[staging]);
   }

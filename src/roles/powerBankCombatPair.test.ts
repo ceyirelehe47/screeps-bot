@@ -270,6 +270,16 @@ describe("PowerBank same-frame pair movement", () => {
     expect(pending.get(attacker)).toBe(RIGHT); expect(pending.get(healer)).toBe(RIGHT);
   });
 
+  it("无位置的普通单位和 Power Creep 不阻断在场双人组的同帧过界", () => {
+    place(attacker, 48, 17); place(healer, 48, 18);
+    const pair = resolvePowerBankPair(attacker, Memory.data!.powerBankHarvest![TASK])!;
+    Game.creeps.pending = {name: "pending", room: attacker.room, memory: {}} as Creep;
+    Game.powerCreeps.pending = {name: "pending", ticksToLive: 1} as PowerCreep;
+    coordinatePowerBankPairMovement(pair);
+    expect(pending.get(attacker)).toBe(RIGHT);
+    expect(pending.get(healer)).toBe(RIGHT);
+  });
+
   it.each(["service", "world", "tick"] as const)("%s变化使已缓存的封闭格失效", (change) => {
     place(attacker, 48, 17); place(healer, 48, 18);
     let open = false;

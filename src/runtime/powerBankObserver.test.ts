@@ -87,6 +87,24 @@ describe("PowerBank Observer 动态扫描", () => {
     registerRuntimeServices();
   });
 
+  it("低储备时只给绑定驻军的战役补视野，一帧最多两房，重复请求不重复占用观察器", () => {
+    const observers = ["E1N57", "E3N59", "E4N58"].map(n => addObserver(createRoom(n)));
+    const targets = ["E2N54", "E3N53", "E3N57"];
+    const old = Memory.cfg, cpu = Game.cpu;
+    try {
+      Game.cpu = { ...cpu, bucket: 3000 };
+      Memory.cfg = {warGarrisons: Object.fromEntries(targets.map(n => [n, {
+        sourceRoom: "E3N54", warSourceRoom: "E1N57", warCreatedAt: 50, enemyUsername: "enemy",
+      }]))};
+      for (const n of ["E2N55", targets[0], ...targets]) expect(requestCombatObservation(n)).toBe(true);
+      expect(observers.flatMap(o => (o.observeRoom as jest.Mock).mock.calls.flat())).toEqual(targets.slice(0,2));
+      Game.time++;
+      Game.cpu.bucket = 5000;
+      requestCombatObservation(targets[2]);
+      expect(observers[2].observeRoom).not.toHaveBeenCalled();
+    } finally { Game.cpu = cpu; Memory.cfg = old; }
+  });
+
   it("四类请求共享同帧活跃结构与可达查询，保留独立队列及单次意图", () => {
     const observer = addObserver(createRoom("E3N59"));
     const active = jest.spyOn(observer, "isActive");

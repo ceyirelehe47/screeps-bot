@@ -198,8 +198,28 @@ export function requestPowerBankObservation(roomName: string): boolean {
   return requestObservation("powerBank", roomName);
 }
 
+function observerSchedule(state: PowerBankObserverRuntime): NonNullable<typeof scheduled> {
+  if (!scheduled || scheduled.game !== Game || scheduled.tick !== Game.time || scheduled.state !== state) {
+    scheduled = { game: Game, tick: Game.time, state, observerIds: new Set(), roomNames: new Set(), combatSlots: 0, remoteSlots: 0 };
+  }
+  return scheduled;
+}
+
 export function requestCombatObservation(roomName: string): boolean {
-  return requestObservation("combat", roomName);
+  const queued = requestObservation("combat", roomName);
+  // T3 巡检低于 5000 bucket 时暂停。只为配置了驻军的战役补视野，共用帧内去重和观察配额。
+  if (!queued || !Memory.cfg?.warGarrisons?.[roomName] || Game.rooms[roomName] ||
+      !(Game.cpu?.bucket >= 1000 && Game.cpu.bucket < 5000)) return queued;
+  const state = getRuntimeState(), frame = observerSchedule(state);
+  if (frame.combatSlots >= 2 || frame.roomNames.has(roomName) || !isOpenRoom(roomName)) return queued;
+  const observer = getActiveObservers().find(o => !frame.observerIds.has(o.id) && canObserve(o, roomName));
+  if (observer) {
+    frame.roomNames.add(roomName);
+    frame.observerIds.add(observer.id);
+    frame.combatSlots++;
+    if (observer.observeRoom(roomName) === OK) delete requestsFor(state, "combat")[roomName];
+  }
+  return queued;
 }
 
 export function requestDepositObservation(roomName: string): boolean {
@@ -309,9 +329,7 @@ function runPowerBankObserverImpl(): void {
   const reachable = canObserve;
   state.updatedAt = Game.time;
   state.coveredRooms = measureSampledCpuPhase("coverage", () => [...getCoverageSnapshot(observers, candidates).coveredRooms]);
-  if (!scheduled || scheduled.game !== Game || scheduled.tick !== Game.time || scheduled.state !== state) {
-    scheduled = { game: Game, tick: Game.time, state, observerIds: new Set(), roomNames: new Set(), combatSlots: 0, remoteSlots: 0 };
-  }
+  const scheduled = observerSchedule(state);
   const worldSize = worldSizeLimit();
   const requests = measureSampledCpuPhase("priorityRequests", () => Object.fromEntries(
     REQUEST_KINDS.map((kind) => [kind, getPriorityRequests(state, kind, worldSize)]),
