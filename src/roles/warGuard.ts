@@ -1,5 +1,6 @@
 import { searchRoomPath } from "@/movement/roomPath";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
+import { isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
 import { retireCreep } from "@/runtime/retirement";
 import type { RoleFactory } from "@/types/system";
 
@@ -44,26 +45,49 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
       retireCreep(creep, { owner: "war", mode: "recycle", roomName: home });
       return false;
     }
-    if (creep.hits < creep.hitsMax) creep.heal(creep);
     if (creep.room.name !== target) {
+      if (creep.hits < creep.hitsMax) creep.heal(creep);
       approach(creep, home, target, room?.controller);
       return false;
     }
 
-    const intruders = creep.room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username === enemy);
-    const nearest = creep.pos.findClosestByRange(intruders);
+    const structures = creep.room.find(FIND_HOSTILE_STRUCTURES);
+    const shields = new Set(structures.filter(s => s.structureType === STRUCTURE_RAMPART)
+      .map(s => s.pos.x * 50 + s.pos.y));
+    const exposed = (o: { pos: RoomPosition }) => !shields.has(o.pos.x * 50 + o.pos.y);
+    const hostiles = creep.room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username === enemy);
+    const intruders = hostiles.filter(exposed);
+    const armed = intruders.filter(isArmed);
     const builders = intruders.filter(c => c.getActiveBodyparts(WORK) || c.getActiveBodyparts(CLAIM));
-    const priority = creep.pos.findClosestByRange(builders) ?? nearest;
-    const spawn = creep.room.find(FIND_HOSTILE_STRUCTURES).find(s =>
-      s.structureType === STRUCTURE_SPAWN && s.owner.username === enemy);
-    const site = creep.pos.findClosestByRange(creep.room.find(FIND_HOSTILE_CONSTRUCTION_SITES)
-      .filter(s => s.owner.username === enemy && (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER)));
-    const aim = [priority, nearest, spawn].find(x => x && creep.pos.inRangeTo(x, 3));
-    if (aim) creep.rangedAttack(aim);
-    if (priority) moveToTarget(creep, priority, 2, { reusePath: 2 });
-    else if (spawn) moveToTarget(creep, spawn, 3, { reusePath: 3 });
-    else if (site) moveToTarget(creep, site.pos, 0, { reusePath: 3 });
-    else if (creep.room.controller) moveToTarget(creep, creep.room.controller, 3, { reusePath: 10 });
+    const power = creep.room.find(FIND_HOSTILE_POWER_CREEPS).filter(c => c.owner.username === enemy && exposed(c));
+    const buildings = structures.filter(s => isGarrisonBlocker(s) && s.hits > 0 &&
+      (s as OwnedStructure).owner?.username === enemy && exposed(s));
+    const nearest = <T extends { pos: RoomPosition }>(items: T[]) => items.length ? creep.pos.findClosestByRange(items) : null;
+    const targets = [nearest(armed), nearest(builders), nearest(power), nearest(intruders),
+      nearest(buildings.filter(s => s.structureType === STRUCTURE_SPAWN)), nearest(buildings)];
+    const objective = targets.find(x => !!x);
+    const shot = targets.find(x => x && creep.pos.inRangeTo(x.pos, 3));
+    const contact = targets.find(x => x && creep.pos.isNearTo(x.pos));
+    // 远射可以与自疗并用。ATTACK 和 HEAL 按实际缺血择一，旧驻军没有近战部件时继续远射。
+    const melee = creep.getActiveBodyparts(ATTACK) > 0;
+    const wounded = creep.hits < creep.hitsMax;
+    if (wounded && (!contact || !melee || creep.hits < creep.hitsMax * 0.95)) creep.heal(creep);
+    else if (contact && melee) creep.attack(contact);
+    if (shot) creep.rangedAttack(shot);
+    if (objective) {
+      const dangerous = armed.some(c => c === objective && c.getActiveBodyparts(ATTACK) > 0);
+      const range = dangerous ? 3 : melee ? 1 : 2;
+      if (!creep.pos.inRangeTo(objective.pos, range)) {
+        moveToTarget(creep, objective, range, { reusePath: 2, maxRooms: 1, avoidExitTiles: true });
+      }
+    } else if (creep.room.controller) {
+      // 空工地不构成目标。附近有实际工人时优先拦截工人，工人被 rampart 遮蔽时才踩工地。
+      const site = hostiles.some(c => c.getActiveBodyparts(WORK)) && nearest(creep.room.find(FIND_HOSTILE_CONSTRUCTION_SITES)
+        .filter(s => s.owner.username === enemy && exposed(s) &&
+          (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER)));
+      if (site) moveToTarget(creep, site.pos, 0, { reusePath: 3, maxRooms: 1 });
+      else moveToTarget(creep, creep.room.controller, 3, { reusePath: 10 });
+    }
     return false;
   },
 });

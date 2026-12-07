@@ -1,3 +1,4 @@
+import { spawnProfiles } from "@/config/spawnProfiles";
 import { runSiegeCampaign } from "./siege";
 import { admitWarTasks } from "./admission";
 jest.mock("@/runtime/powerBankObserver", () => ({
@@ -59,8 +60,12 @@ it("两房独立接管，撤销强化队与控制器队列，任务回收后保�
   expect(Memory.data!.war![other].status).toBe("clearing");
   expect(Memory.data!.creepConfigs![key]).toMatchObject({ role: "warGuard", args: [target, home, enemy], roomName: home });
   const body = Memory.data!.creepConfigs![key].body!;
-  expect(body.reduce((n, p) => n + BODYPART_COST[p], 0)).toBe(2200);
-  expect(body.filter(p => p === MOVE)).toHaveLength(10);
+  expect(body.reduce((n, p) => n + BODYPART_COST[p], 0)).toBe(5550);
+  expect(body).toHaveLength(50);
+  expect(body.filter(p => p === MOVE)).toHaveLength(25);
+  expect(body.filter(p => p === RANGED_ATTACK)).toHaveLength(11);
+  expect(body.filter(p => p === ATTACK)).toHaveLength(5);
+  expect(body.filter(p => p === HEAL)).toHaveLength(9);
   Memory.data!.war = {};
   configureWarRebuildWatch(home, [target], enemy, 1, true);
   const id = Object.keys(Memory.cfg!.warRebuildWatch!)[0];
@@ -71,7 +76,7 @@ it("两房独立接管，撤销强化队与控制器队列，任务回收后保�
   expect(Memory.data!.war).toEqual({});
 });
 
-it("视野缺口、跳帧、武装和功能建筑分别重置确认时间，民用重建者不阻止接管", () => {
+it("视野缺口、跳帧、武装和 Spawn 分别重置确认时间，民用重建者不阻止接管", () => {
   step(19);
   delete Game.rooms[target]; step();
   expect(requestCombatObservation).toHaveBeenCalledWith(target);
@@ -196,4 +201,29 @@ it("绑定驻军的围城在最后一个 Spawn 消失后仍清理功能建筑，
   step();
   expect(siege.status).toBe("done");
   expect(Memory.data!.creepConfigs![key].role).toBe("warGuard");
+});
+
+it("驻军提前清理暴露建筑，主力只保留到受保护的终端打开，空墙不延长战役", () => {
+  const pos = new MockPos(12,2,target);
+  const cover = Object.assign(structure(STRUCTURE_RAMPART), {pos});
+  const terminal = Object.assign(structure(STRUCTURE_TERMINAL), {pos});
+  const lab = Object.assign(structure(STRUCTURE_LAB), {pos:new MockPos(20,10,target)});
+  Game.rooms[target] = station(target,[cover,terminal,lab]);
+  step(19);
+  expect(Memory.data!.creepConfigs![key]).toBeUndefined();
+  step();
+  expect(Memory.data!.creepConfigs![key].role).toBe("warGuard");
+  expect(Memory.data!.war![target].status).toBe("clearing");
+  Game.rooms[target] = station(target,[structure(STRUCTURE_WALL),terminal,lab]);
+  step();
+  expect(Memory.data!.war![target].status).toBe("done");
+  expect(Memory.data!.creepConfigs![key].role).toBe("warGuard");
+});
+
+it.each([800,1300,1800,2300,3000,5500,5600,12900])("驻军在 %i 容量内保留三种能力且不超过五十节", capacity => {
+  const body = spawnProfiles.warGuard({energyCapacityAvailable:capacity} as Room);
+  expect(body.length).toBeLessThanOrEqual(50);
+  expect(body.reduce((a,b) => a+BODYPART_COST[b],0)).toBeLessThanOrEqual(capacity);
+  expect(body).toEqual(expect.arrayContaining([ATTACK,RANGED_ATTACK,HEAL]));
+  expect(body.filter(b => b === MOVE).length).toBe(body.length/2);
 });

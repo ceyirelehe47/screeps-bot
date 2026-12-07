@@ -15,8 +15,15 @@ export function isArmed(c: Creep): boolean {
   return !!(c.getActiveBodyparts(ATTACK) || c.getActiveBodyparts(RANGED_ATTACK) || c.getActiveBodyparts(HEAL));
 }
 
-// 残墙、空 rampart 和民用重建者交给驻军。
+// 只有实体 Spawn、塔和武装单位阻止普通驻军接管，民用建筑和非武装 creep 可交给驻军。
 export function clearForGarrison(room: Room, structures: Structure[]): boolean {
-  return !room.controller?.safeMode && !structures.some(isGarrisonBlocker) &&
+  return !room.controller?.safeMode && !structures.some(s => s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER) &&
     !room.find(FIND_HOSTILE_CREEPS).some(isArmed) && room.find(FIND_HOSTILE_POWER_CREEPS).length === 0;
+}
+
+/** 驻军不能主动打 rampart。主力若已在拆有掩体的功能建筑，保留到掩体消失。 */
+export function hasCoveredBuilding(structures: Structure[]): boolean {
+  const shields = new Set(structures.filter(s => s.structureType === STRUCTURE_RAMPART && s.pos)
+    .map(s => s.pos.x * 50 + s.pos.y));
+  return shields.size > 0 && structures.some(s => isGarrisonBlocker(s) && s.pos && shields.has(s.pos.x * 50 + s.pos.y));
 }

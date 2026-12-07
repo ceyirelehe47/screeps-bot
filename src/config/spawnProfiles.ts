@@ -294,7 +294,19 @@ export const spawnProfiles: Record<RoleName, SpawnBodyGenerator> = {
   siegeUnit: () => [...SIEGE_BODIES.escort],
   healer: healerBody,
   homeDefender: homeDefenderBody,
-  warGuard: () => [...Array(8).fill(RANGED_ATTACK), ...Array(10).fill(MOVE), HEAL, HEAL],
+  warGuard: room => {
+    // 每个非 MOVE 部件配一个 MOVE。保留后排治疗，普通驻军不申请强化矿。
+    const tiers = [[5,11,9],[4,9,7],[3,7,5],[2,5,3],[2,4,2],[1,2,1],[1,1,1]];
+    for (const [melee,ranged,heal] of tiers) {
+      const move = melee + ranged + heal;
+      const cost = melee * BODYPART_COST[ATTACK] + ranged * BODYPART_COST[RANGED_ATTACK] +
+        heal * BODYPART_COST[HEAL] + move * BODYPART_COST[MOVE];
+      if (cost <= room.energyCapacityAvailable) return [
+        ...Array(melee).fill(ATTACK), ...Array(ranged).fill(RANGED_ATTACK), ...Array(move).fill(MOVE), ...Array(heal).fill(HEAL),
+      ];
+    }
+    return [RANGED_ATTACK,MOVE];
+  },
   crossShardClaimer: () => [CLAIM, MOVE],
   crossShardColonizerHarvester: () => [...COLONIZER_HARVESTER_BODY],
   crossShardColonizerWorker: oneOneOneBody,

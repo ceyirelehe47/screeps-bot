@@ -1,4 +1,4 @@
-import { clearForGarrison } from "./garrisonPolicy";
+import { clearForGarrison, hasCoveredBuilding } from "./garrisonPolicy";
 import { startWarRoom } from "./api";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { requestCombatObservation } from "@/runtime/powerBankObserver";
@@ -125,8 +125,12 @@ function update(target: string, state: State, task?: WarTask): void {
       state.blocker = "confirming";
       return;
     }
-    closeCampaign(task, false);
     state.activatedAt = Game.time;
+  }
+  // 允许驻军与正在打开最后一处掩体的主力短时并行，后续只关闭原先绑定的任务。
+  if (bound && task.status !== "done" && task.status !== "failed" &&
+      clearForGarrison(room, structures) && !hasCoveredBuilding(structures)) {
+    closeCampaign(task, false);
   }
   if (structures.some(s => s.structureType === STRUCTURE_TOWER)) {
     if (state.blocker !== "tower_rebuilt") recall(state, target);

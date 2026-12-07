@@ -28,7 +28,7 @@ import {
 import { defaultWarMapRoute } from "./observation";
 import { requestCombatObservation } from "../powerBankObserver";
 import { chooseSiegeEntry } from "./siegeEntry";
-import { clearForGarrison, hasGarrison } from "./garrisonPolicy";
+import { clearForGarrison, hasCoveredBuilding, hasGarrison } from "./garrisonPolicy";
 import { setTaskStatus } from "./fsm";
 
 /** 只有持续的玩家攻城任务才自动扩大编组；显式战术和一次性出击保留原规模。 */
@@ -130,8 +130,9 @@ export function runSiegeCampaign(task: WarTask): void {
   if (!target || isDue("siege-observe:"+task.targetRoom, 10)) requestCombatObservation(task.targetRoom);
   const noSpawns = target && !target.find(FIND_HOSTILE_SPAWNS).length;
   if (noSpawns && hasGarrison(task)) {
-    // 驻军有自己的连续视野确认期。最后一个 Spawn 消失后仍需处理剩余功能建筑与武装。
-    if (target.controller?.safeMode || clearForGarrison(target, target.find(FIND_HOSTILE_STRUCTURES))) {
+    // 让驻军处理暴露建筑，只在仍有威胁或功能建筑被保护时继续攻坚。
+    const structures = target.find(FIND_HOSTILE_STRUCTURES);
+    if (target.controller?.safeMode || (clearForGarrison(target, structures) && !hasCoveredBuilding(structures))) {
       task.order = "confirm";
       return;
     }
