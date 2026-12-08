@@ -6,8 +6,10 @@ import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { retireCreep } from "@/runtime/retirement";
 import { MockPos } from "@mock/powerBank";
 import { warGuardRole } from "./warGuard";
-import { moveOffExit } from "@/movement/traffic";
-jest.mock("@/movement/traffic", () => ({ ...jest.requireActual("@/movement/traffic"), moveOffExit: jest.fn() }));
+import { searchMovementPath } from "@/movement/pathSearch";
+jest.mock("@/movement/pathSearch", () => ({ ...jest.requireActual("@/movement/pathSearch"), searchMovementPath: jest.fn() }));
+import { issueMove, moveOffExit } from "@/movement/traffic";
+jest.mock("@/movement/traffic", () => ({ ...jest.requireActual("@/movement/traffic"), moveOffExit: jest.fn(), issueMove: jest.fn() }));
 
 const target = "E2N54", home = "E3N54", enemy = "TooAngel";
 const order = { sourceRoom: home, enemyUsername: enemy, warSourceRoom: "E4N58", warCreatedAt: 100 };
@@ -229,4 +231,64 @@ it("只有墙和掩体时不把火力浪费在防御结构上", () => {
   role.target(guard);
   expect(guard.rangedAttack).not.toHaveBeenCalled();
   expect(guard.attack).not.toHaveBeenCalled();
+});
+
+function shooter(x: number, boost?: MineralBoostConstant) {
+  return { ...hostile(x, RANGED_ATTACK),
+    body: Array.from({ length: 8 }, () => ({ type: RANGED_ATTACK, hits: 100, boost })),
+  };
+}
+
+it("集火超过 9 HEAL 时边自疗边远射并在房内脱离，不跟进也不跨出口", () => {
+  const right = shooter(27), left = shooter(24), third = shooter(26, "KO");
+  const guard = setup([right, left, third], [], [structure(STRUCTURE_RAMPART, 27)], true);
+  guard.getActiveBodyparts = part => part === HEAL ? 9 : 5;
+  (searchMovementPath as jest.Mock).mockReturnValueOnce({ path: [new MockPos(25, 26, target)] });
+  role.target(guard);
+  expect(searchMovementPath).toHaveBeenCalledWith(guard.pos, expect.arrayContaining([
+    { pos: right.pos, range: 4 }, { pos: left.pos, range: 4 }, { pos: third.pos, range: 4 },
+  ]), expect.objectContaining({ flee: true, maxRooms: 1, maxOps: 350 }));
+  expect(issueMove).toHaveBeenCalledWith(guard, BOTTOM);
+  expect(guard.heal).toHaveBeenCalledWith(guard);
+  expect(guard.rangedAttack).toHaveBeenCalled();
+  expect(moveToTarget).not.toHaveBeenCalled();
+  (searchMovementPath as jest.Mock).mockReturnValueOnce({ path: [new MockPos(0, 25, target)] });
+  role.target(guard);
+  expect(issueMove).toHaveBeenCalledTimes(1);
+});
+
+it("单个 8 远程可扛住时继续跟进，强化后才拉开，退至四格先补血", () => {
+  const unit = shooter(28);
+  const guard = setup([unit], [], [], true);
+  guard.getActiveBodyparts = part => part === HEAL ? 9 : 5;
+  role.target(guard);
+  expect(searchMovementPath).not.toHaveBeenCalled();
+  expect(moveToTarget).toHaveBeenCalledWith(guard, unit, 1, expect.anything());
+  Object.assign(unit, shooter(28, "KO"));
+  (searchMovementPath as jest.Mock).mockReturnValueOnce({ path: [] });
+  role.target(guard);
+  expect(searchMovementPath).toHaveBeenCalledTimes(1);
+  expect(moveToTarget).toHaveBeenCalledTimes(1);
+  unit.pos.x = 29;
+  role.target(guard);
+  expect(moveToTarget).toHaveBeenCalledTimes(1);
+  guard.hits = guard.hitsMax;
+  role.target(guard);
+  expect(moveToTarget).toHaveBeenCalledTimes(2);
+});
+
+it("新兵在母房短等重建塔消失，等待期间不进房，逾期按原策略回收", () => {
+  const guard = setup();
+  guard.room = Game.rooms[home];
+  guard.pos = new MockPos(25, 24, home) as unknown as RoomPosition;
+  guard.ticksToLive = 1499;
+  const state = Memory.runtime!.warGarrisons![target];
+  state.blocker = "tower_rebuilt";
+  role.target(guard);
+  expect(retireCreep).not.toHaveBeenCalled();
+  expect(moveToTarget).not.toHaveBeenCalled();
+  expect(moveToTargetRoom).not.toHaveBeenCalled();
+  guard.ticksToLive = 1450;
+  role.target(guard);
+  expect(retireCreep).toHaveBeenCalledWith(guard, { owner: "war", mode: "recycle", roomName: home });
 });

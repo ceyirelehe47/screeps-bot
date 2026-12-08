@@ -1,3 +1,4 @@
+import { isArmed, isWatchedRebuild } from "./garrisonPolicy";
 import { getRefillableHostileTowers } from "@/runtime/combatTowerThreat";
 import { isRebuildStructureRelevant } from "@/runtime/warRebuildScope";
 import { defaultWarMapRoute, getHostilePresence, hasControllerAttackBlockers, isControllerDefeated } from "./observation";
@@ -9,6 +10,10 @@ export function chooseWarOrder(task: WarTask, room: Room | undefined): WarOrder 
   if (getSquadPolicy(task).allowsControllerAttack && task.reason === "manual" && !isPatrolTask(task)
       && !hasControllerAttackBlockers(room)) {
     if (isControllerDefeated(room)) return "confirm";
+    // 临时塔消失后仍可能有一群守军。补剿先处理威胁，避免反复派无护卫的 CLAIM 挤占驻军补员。
+    const post = Memory.runtime?.warGarrisons?.[task.targetRoom];
+    if (post?.activatedAt !== undefined && isWatchedRebuild(task, post) &&
+        room.find(FIND_HOSTILE_CREEPS).some(isArmed)) return "engage";
     if (room.controller?.owner && room.controller.level > 0) return "suppress";
   }
   return getHostilePresence(room, task).present ? "engage" : "confirm";

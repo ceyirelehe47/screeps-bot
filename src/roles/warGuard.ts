@@ -1,9 +1,12 @@
 import { searchRoomPath } from "@/movement/roomPath";
 import { isExitTile } from "@/movement/common";
-import { moveOffExit } from "@/movement/traffic";
+import { searchMovementPath } from "@/movement/pathSearch";
+import { applyMovementCreepObstacles, getRoomStaticMatrix } from "@/movement/pathing";
+import { blockRoomExits } from "@/movement/matrixLayers";
+import { issueMove, moveOffExit } from "@/movement/traffic";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { rangedPursuitRange } from "@/roles/rangedPursuit";
-import { isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
+import { canWaitForTower, isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
 import { retireCreep } from "@/runtime/retirement";
 import type { RoleFactory } from "@/types/system";
 
@@ -63,6 +66,44 @@ function interruptRebuild(creep: Creep, enemy: string, hostiles: Creep[], shield
   }
 }
 
+/** 普通驻军没有强化或装甲。受到超过自疗的集火时，边射击边在房内拉开距离。 */
+function avoidFocusFire(creep: Creep, hostiles: Creep[]): boolean {
+  const heal = creep.getActiveBodyparts(HEAL) * HEAL_POWER;
+  let incoming = 0;
+  let nearby = 0;
+  const goals: { pos: RoomPosition; range: number }[] = [];
+  // 掩体内的对手仍能输出。只统计有效部件，单个可扛住的目标不打断跟进。
+  for (const foe of hostiles) {
+    const distance = creep.pos.getRangeTo(foe.pos);
+    if (distance > 5) continue;
+    let melee = 0, ranged = 0;
+    for (const part of foe.body ?? []) {
+      if (part.hits <= 0) continue;
+      const boost = part.boost ? (BOOSTS[part.type] as Record<string, { attack?: number; rangedAttack?: number }>)[part.boost] : undefined;
+      if (part.type === ATTACK) melee += ATTACK_POWER * (boost?.attack ?? 1);
+      if (part.type === RANGED_ATTACK) ranged += RANGED_ATTACK_POWER * (boost?.rangedAttack ?? 1);
+    }
+    if (!melee && !ranged) continue;
+    incoming += (distance <= 1 ? melee : 0) + (distance <= 3 ? ranged : 0);
+    nearby += (distance <= 2 ? melee : 0) + (distance <= 4 ? ranged : 0);
+    goals.push({ pos: foe.pos, range: ranged ? 4 : 2 });
+  }
+  // 离开射程后先恢复，防止下一帧又送回原地。
+  if (incoming <= heal) return nearby > heal && creep.hits < creep.hitsMax * 0.95;
+  if (creep.fatigue) return true;
+  const next = searchMovementPath(creep.pos, goals, {
+    flee: true, maxRooms: 1, maxOps: 350, plainCost: 1, swampCost: 5,
+    roomCallback: name => {
+      if (name !== creep.room.name) return false;
+      const matrix = applyMovementCreepObstacles(getRoomStaticMatrix(name), creep, name);
+      blockRoomExits(matrix);
+      return matrix;
+    },
+  }).path[0];
+  if (next && next.roomName === creep.room.name && !isExitTile(next)) issueMove(creep, creep.pos.getDirectionTo(next));
+  return true;
+}
+
 /** 普通驻军只在指定房间拦截指定对手，不沿途追击或调用强化。 */
 export const warGuardRole: RoleFactory = (target, home, enemy) => ({
   target(creep) {
@@ -75,11 +116,12 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
         state.sourceRoom !== home || state.enemyUsername !== enemy || state.warSourceRoom !== order.warSourceRoom ||
         state.viaRoom !== order.viaRoom || state.blocker === "invalid_route" ||
         state.blocker === "safe_mode" || room?.controller?.safeMode ||
-        !Game.rooms[home]?.controller?.my || state.blocker === "tower_rebuilt" ||
+        !Game.rooms[home]?.controller?.my || (state.blocker === "tower_rebuilt" && !canWaitForTower(creep, home)) ||
         room && (!room.controller || room.controller.my || owner && owner !== enemy)) {
       retireCreep(creep, { owner: "war", mode: "recycle", roomName: home });
       return false;
     }
+    if (state.blocker === "tower_rebuilt") return false;
     if (creep.room.name !== target) {
       if (creep.hits < creep.hitsMax) creep.heal(creep);
       const ingress = state.viaRoom ?? home;
@@ -120,9 +162,11 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
     // 远射可以与自疗并用。ATTACK 和 HEAL 按实际缺血择一，旧驻军没有近战部件时继续远射。
     const melee = creep.getActiveBodyparts(ATTACK) > 0;
     const wounded = creep.hits < creep.hitsMax;
-    if (wounded && (!contact || !melee || creep.hits < creep.hitsMax * 0.95)) creep.heal(creep);
+    const evading = wounded && hostiles.length > 0 && avoidFocusFire(creep, hostiles);
+    if (wounded && (evading || !contact || !melee || creep.hits < creep.hitsMax * 0.95)) creep.heal(creep);
     else if (contact && melee) creep.attack(contact);
     if (shot) creep.rangedAttack(shot);
+    if (evading) return false;
     if (!danger && rebuild?.step) {
       moveToTarget(creep, rebuild.step.pos, 0, { reusePath: 3, maxRooms: 1 });
     } else if (objective) {

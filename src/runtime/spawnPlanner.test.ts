@@ -12,6 +12,8 @@ jest.mock("@/runtime/safeZone", () => ({
   getSafeZone: jest.fn(() => new Set()),
 }));
 
+import { getSpawnAdmission } from "@/runtime/outboundMissionPolicy";
+import { spawnProfiles } from "@/config/spawnProfiles";
 import { scheduleSpawnTasks } from "@/runtime/spawnPlanner";
 import { isDefenseMode } from "@/runtime/defenseMode";
 import { getSafeZone } from "@/runtime/safeZone";
@@ -714,5 +716,81 @@ describe("邻房驻军轮换", () => {
     expect(consumeSpawnRequest(spawn, key)).toBe(true);
     Game.creeps.next = { ...guard, name: "next", ticksToLive: 1490 } as Creep;
     schedule(); expect(spawn.memory.spawnList).not.toContain(key);
+  });
+});
+
+describe("常驻岗位在自动储备期间的补员", () => {
+  function station(viaRoom?: string) {
+    resetScenarioWorld();
+    const home = viaRoom ? "W1N57" : "E3N54", target = viaRoom ? "W2N58" : "E2N54";
+    const room = createRoom(home, viaRoom ? 8 : 7);
+    room.energyCapacityAvailable = room.energyAvailable = viaRoom ? 12900 : 5600;
+    const spawn = createSpawn(room, "base");
+    Game.rooms[home] = room;
+    Game.spawns.base = spawn;
+    addLiveCarrier(room);
+    const key = `${home}:warGuard:${target}:0`;
+    const order = { sourceRoom: home, warSourceRoom: home, warCreatedAt: Game.time - 100, enemyUsername: "TooAngel", viaRoom };
+    const config = { role: "warGuard" as const, roomName: home, args: [target, home, order.enemyUsername],
+      body: spawnProfiles.warGuard(room) };
+    Memory.cfg = { warGarrisons: { [target]: order } };
+    Memory.data = { creepConfigs: { [key]: config } };
+    Memory.runtime = { warGarrisons: { [target]: { ...order, activatedAt: Game.time - 50, lastSeenAt: Game.time } } };
+    const state = Memory.runtime.warGarrisons![target];
+    const flag = `RESERVE_${home}`;
+    Game.flags = { [flag]: { name: flag, pos: room.storage!.pos } as Flag };
+    const energy = (value: number) => Object.assign(room.storage!, { store: { getUsedCapacity: () => value } });
+    energy(viaRoom ? 147048 : 60380);
+    const schedule = () => { Game.time++; resetRuntimeServices(); scheduleSpawnTasks(); };
+    return { key, room, spawn, order, config, state, energy, schedule };
+  }
+
+  it("原驻军阵亡、旧战役已归档仍补一只，实际执行复查预算和母房", () => {
+    const { key, spawn, config, energy, schedule } = station();
+    schedule(); schedule();
+    expect(spawn.memory.spawnList?.filter(n => n === key)).toHaveLength(1);
+    expect(getSpawnAdmission(key, config, "E3N54").allowed).toBe(true);
+    expect(getSpawnAdmission(key, config, "E4N58").allowed).toBe(false);
+    energy(35549);
+    expect(getSpawnAdmission(key, config).allowed).toBe(false);
+    energy(35550);
+    expect(getSpawnAdmission(key, config).allowed).toBe(true);
+    Game.flags.RESERVE = { name: "RESERVE", pos: spawn.room.storage!.pos } as Flag;
+    expect(getSpawnAdmission(key, config).allowed).toBe(false);
+  });
+
+  it("防御中、目标受保护、长期失明、过期或冒用岗位均不得借用已接防凭证", () => {
+    const { key, config, state, order } = station();
+    const allowed = () => getSpawnAdmission(key, config).allowed;
+    expect(allowed()).toBe(true);
+    (isDefenseMode as jest.Mock).mockReturnValue(true);
+    expect(allowed()).toBe(false);
+    (isDefenseMode as jest.Mock).mockReturnValue(false);
+    for (const reason of ["safe_mode", "tower_rebuilt", "target_changed"]) {
+      state.blocker = reason;
+      expect(allowed()).toBe(false);
+    }
+    delete state.blocker;
+    expect(getSpawnAdmission(key + "1", config).allowed).toBe(false);
+    state.lastSeenAt = Game.time - 21;
+    expect(allowed()).toBe(false);
+    state.lastSeenAt = Game.time;
+    order.warCreatedAt++;
+    expect(allowed()).toBe(false);
+    order.warCreatedAt--;
+    delete state.activatedAt;
+    expect(allowed()).toBe(false);
+  });
+
+  it("中转岗位提前计入 150 tick 孵化、150 tick 路程及当前 Spawn 的剩余时间", () => {
+    const { key, room, spawn, schedule } = station("W2N57");
+    const old = Game.creeps.old = { name: "old", room, memory: { role: "warGuard", configName: key },
+      ticksToLive: 361 } as unknown as Creep;
+    Object.assign(spawn, { spawning: { name: "miner", remainingTime: 60 } });
+    schedule();
+    expect(spawn.memory.spawnList).not.toContain(key);
+    old.ticksToLive = 360;
+    schedule(); schedule();
+    expect(spawn.memory.spawnList?.filter(n => n === key)).toHaveLength(1);
   });
 });

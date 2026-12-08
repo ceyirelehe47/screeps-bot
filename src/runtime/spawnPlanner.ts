@@ -96,7 +96,7 @@ function getSpawnConfigPriority(roomName: string, configName: string): number {
     return 1;
   }
   if (config?.roomName === roomName && (config.role === "miner" || config.role === "harvester")) return 1.5;
-  if (configName.includes(":war:")) {
+  if (configName.includes(":war:") || config?.role === "warGuard") {
     return 2;
   }
   if (config?.role === "remoteCarrier" && config.args[2] === "invaderSalvage") return 2;
@@ -282,13 +282,17 @@ function getSpawnTime(spawn: StructureSpawn, configName: string, context?: Spawn
   return spawnTime;
 }
 
+function estimatedQueueDelay(spawn: StructureSpawn, configName: string, context?: SpawnPlanningContext): number {
+  const priority = getSpawnConfigPriority(spawn.room.name, configName);
+  return (spawn.spawning?.remainingTime ?? 0) + (spawn.memory.spawnList ?? [])
+    .filter(name => name !== configName && getSpawnConfigPriority(spawn.room.name, name) <= priority)
+    .reduce((sum, name) => sum + getSpawnTime(spawn, name, context), 0);
+}
+
 function estimateSourceWorkerPreSpawnThreshold(
   spawn: StructureSpawn, configName: string, config: CreepConfig, context?: SpawnPlanningContext,
 ): number {
-  const priority = getSpawnConfigPriority(spawn.room.name, configName);
-  const delay = (spawn.spawning?.remainingTime ?? 0) + (spawn.memory.spawnList ?? [])
-    .filter(name => name !== configName && getSpawnConfigPriority(spawn.room.name, name) <= priority)
-    .reduce((sum, name) => sum + getSpawnTime(spawn, name, context), 0);
+  const delay = estimatedQueueDelay(spawn, configName, context);
   return baseSourceWorkerPreSpawnThreshold(spawn, configName, config, context) + delay;
 }
 
@@ -569,10 +573,14 @@ function shouldQueueConfig(
   }
 
   if (config.role === "warGuard") {
-    // 邻房轮换提前一段行军时间。新老兵交接时同一岗位最多两人。
     const guards = getConfigCreeps(configName, context);
-    return guards.length === 0 || (guards.length === 1 && !guards[0].spawning &&
-      (guards[0].ticksToLive ?? Infinity) <= (config.body?.length ?? 20) * CREEP_SPAWN_TIME + 100);
+    if (!guards.length) return true;
+    if (guards.length !== 1 || guards[0].spawning) return false;
+    // 保留邻房的 100 tick 行军余量。中转再留一间房宽度，计入选中 Spawn 的实际积压。
+    const travel = Memory.cfg?.warGarrisons?.[config.args[0]]?.viaRoom ? 150 : 100;
+    const lead = getSpawnTime(estimateSpawn, configName, context) + travel +
+      estimatedQueueDelay(estimateSpawn, configName, context);
+    return (guards[0].ticksToLive ?? Infinity) <= lead;
   }
 
   if (config.role === "remoteDefender" && remoteGuardEnemy(Memory.data?.remoteMining?.[config.args[0]])) {

@@ -1,4 +1,4 @@
-import { clearForGarrison, garrisonRoute, hasCoveredBuilding } from "./garrisonPolicy";
+import { clearForGarrison, garrisonRoute, hasCoveredBuilding, guardConfigName, matchesGarrison, canWaitForTower, isWatchedRebuild } from "./garrisonPolicy";
 import { startWarRoom } from "./api";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { requestCombatObservation } from "@/runtime/powerBankObserver";
@@ -9,35 +9,21 @@ import { removeQueuedConfigByName, transitionWarTaskTerminal } from "./productio
 import { getLiveCreepsByConfig, getTaskConfigNames, isPatrolTask, type WarTask } from "./store";
 import { isExitTile } from "@/movement/common";
 
-type Order = NonNullable<ScreepsMemoryConfig["warGarrisons"]>[string];
 type State = NonNullable<ScreepsMemoryRuntime["warGarrisons"]>[string];
 
-function configName(home: string, target: string): string {
-  return `${home}:warGuard:${target}:0`;
-}
-
-function recall(state: State, target: string): void {
-  const name = configName(state.sourceRoom, target);
+function recall(state: State, target: string, tower = false): void {
+  const name = guardConfigName(state.sourceRoom, target);
   removeQueuedConfigByName(name);
+  let waiting = false;
   for (const creep of getLiveCreepsByConfig(name)) {
+    if (tower && canWaitForTower(creep, state.sourceRoom)) {
+      waiting = true;
+      continue;
+    }
     retireCreep(creep, { owner: "war", mode: "recycle", roomName: state.sourceRoom });
   }
-  getCreepConfigService().remove(name);
-}
-
-function matches(state: State, order: Order): boolean {
-  return state.sourceRoom === order.sourceRoom && state.viaRoom === order.viaRoom && state.enemyUsername === order.enemyUsername &&
-    state.warSourceRoom === order.warSourceRoom && state.warCreatedAt === order.warCreatedAt &&
-    state.reinforceFromHome === order.reinforceFromHome;
-}
-
-// 接管旧监视器触发的补剿时核对房间、玩家、来源和触发时间。不得误关后来手动重开的战役。
-function isWatchedRebuild(task: WarTask, state: State): boolean {
-  if (task.rebuildIgnoreStructureIds === undefined || task.reason !== "manual" || isPatrolTask(task)) return false;
-  return Object.entries(Memory.cfg?.warRebuildWatch ?? {}).some(([id, watch]) =>
-    watch.enemyUsername === state.enemyUsername && watch.targetRooms.includes(task.targetRoom) &&
-    (task.sourceRoom === watch.sourceRoom || task.sourceRoom === state.sourceRoom) &&
-    Memory.runtime?.warRebuildWatch?.[id]?.targets?.[task.targetRoom]?.lastTriggeredAt === task.createdAt);
+  if (waiting) getCreepConfigService().detachSpawn(name);
+  else getCreepConfigService().remove(name);
 }
 
 function closeCampaign(task: WarTask, failed: boolean): void {
@@ -86,7 +72,7 @@ function update(target: string, state: State, task?: WarTask): void {
     if (!active || state.lastSeenAt === undefined || Game.time - state.lastSeenAt > WAR_CLEAR_DEBOUNCE_TICKS) {
       state.blocker = "awaiting_vision";
       if (active) {
-        const name = configName(state.sourceRoom, target);
+        const name = guardConfigName(state.sourceRoom, target);
         removeQueuedConfigByName(name);
         getCreepConfigService().detachSpawn(name);
       }
@@ -158,18 +144,18 @@ function update(target: string, state: State, task?: WarTask): void {
     const holding = task.activeGeneration?.phase === "deployed" &&
       Object.values(task.activeGeneration.configNames).some(name => getLiveCreepsByConfig(name)
         .some(c => !c.spawning && c.room.name === target)) &&
-      !getLiveCreepsByConfig(configName(state.sourceRoom, target))
+      !getLiveCreepsByConfig(guardConfigName(state.sourceRoom, target))
         .some(c => !c.spawning && c.room.name === target && !isExitTile(c.pos));
     if (holding) task.garrisonHandoffAt = Game.time;
     else closeCampaign(task, false);
   }
   if (structures.some(s => s.structureType === STRUCTURE_TOWER)) {
-    if (state.blocker !== "tower_rebuilt") recall(state, target);
+    if (state.blocker !== "tower_rebuilt") recall(state, target, true);
     state.blocker = "tower_rebuilt";
     return;
   }
   delete state.blocker;
-  getCreepConfigService().set(configName(state.sourceRoom, target), {
+  getCreepConfigService().set(guardConfigName(state.sourceRoom, target), {
     role: "warGuard", roomName: state.sourceRoom, args: [target, state.sourceRoom, state.enemyUsername],
     body: spawnProfiles.warGuard(home),
   });
@@ -181,7 +167,7 @@ export function runWarGarrisons(store: Record<string, WarTask>): void {
   const states = getMemoryService().ensureRuntime().warGarrisons ??= {};
   for (const [target, state] of Object.entries(states)) {
     const next = orders?.[target];
-    if (next && matches(state, next)) continue;
+    if (next && matchesGarrison(state, next)) continue;
     if (state.activatedAt !== undefined) recall(state, target);
     delete states[target];
   }

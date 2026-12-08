@@ -1,3 +1,4 @@
+import { chooseWarOrder } from "./campaign";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { runSiegeCampaign } from "./siege";
 import { admitWarTasks } from "./admission";
@@ -379,4 +380,40 @@ it.each([800,1300,1800,2300,3000,5500,5600,12900])("驻军在 %i 容量内保留
   expect(body.reduce((a,b) => a+BODYPART_COST[b],0)).toBeLessThanOrEqual(capacity);
   expect(body).toEqual(expect.arrayContaining([ATTACK,RANGED_ATTACK,HEAL]));
   expect(body.filter(b => b === MOVE).length).toBe(body.length/2);
+});
+
+it("短时重建塔撤下队列但保留在孵化的替补，塔消失恢复同一岗位，安全模式仍回收", () => {
+  step(20);
+  const guard = Game.creeps.newborn = { name: "newborn", spawning: true, room: Game.rooms[home],
+    memory: { role: "warGuard", configName: key } } as unknown as Creep;
+  Memory.creeps.newborn = guard.memory;
+  const spawn = Game.spawns.home = { name: "home", room: Game.rooms[home],
+    memory: { spawnList: [key, "other"] } } as unknown as StructureSpawn;
+  Game.rooms[target] = station(target, [structure(STRUCTURE_TOWER)]);
+  step(18);
+  expect(guard.memory.configName).toBe(key);
+  expect(guard.memory._recycleToRoom).toBeUndefined();
+  expect(spawn.memory.spawnList).toEqual(["other"]);
+  expect(Memory.data!.creepConfigs![key].roomName).toBeUndefined();
+  Object.assign(guard, { spawning: false, ticksToLive: 1499 });
+  step(19);
+  Game.rooms[target] = station(target);
+  step();
+  expect(Memory.data!.creepConfigs![key].roomName).toBe(home);
+  expect(guard.memory.configName).toBe(key);
+  Object.assign(Game.rooms[target].controller!, { safeMode: 300 });
+  step();
+  expect(guard.memory._recycleToRoom).toBe(home);
+});
+
+it("短时塔消失后有武装单位时，已接管的补剿不重复派 CLAIM，独立手动任务保持原样", () => {
+  step(20);
+  const rebuild = { ...task(target), sourceRoom: home, createdAt: Game.time, rebuildIgnoreStructureIds: [] };
+  Memory.cfg!.warRebuildWatch = { watch: { sourceRoom: home, enemyUsername: enemy, targetRooms: [target], intervalTicks: 10 } };
+  Memory.runtime!.warRebuildWatch = { watch: { armedAt: 100, clearedRooms: [target],
+    targets: { [target]: { lastTriggeredAt: Game.time } } } };
+  const room = station(target, [], [{ getActiveBodyparts: (part: BodyPartConstant) => part === RANGED_ATTACK ? 8 : 0 } as Creep]);
+  expect(chooseWarOrder(rebuild, room)).toBe("engage");
+  expect(chooseWarOrder({ ...rebuild, createdAt: Game.time + 1 }, room)).toBe("suppress");
+  expect(chooseWarOrder(rebuild, station(target))).toBe("suppress");
 });
