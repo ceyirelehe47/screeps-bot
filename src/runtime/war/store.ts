@@ -87,7 +87,7 @@ export interface WarTask {
   nextCheckAt?: number;
   scheduleKey?: string;
   sharedRetiredAt?: number;
-  /** 本 tick 保留已部署的主力，等待中转驻军实际进房。 */
+  /** 本 tick 保留已部署的主力，等待驻军实际进房。 */
   garrisonHandoffAt?: number;
   targetRoom: string;
   sourceRoom: string;

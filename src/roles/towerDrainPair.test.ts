@@ -119,6 +119,47 @@ describe("towerDrainDuo 公共战术门", () => {
     Game.map = { describeExits: jest.fn((name: string) => name === TARGET ? { [LEFT]: RETREAT } : name === RETREAT ? { [RIGHT]: TARGET } : {}), getRoomTerrain: jest.fn(() => ({ get: jest.fn(() => 0) })) } as unknown as GameMap;
   });
 
+  it.each([false,true])("南侧边线横向连通时优先能斜穿单格缺口的入口，已锁厚墙=%s", locked => {
+    // W2N58：旧入口 34/35 能沿 48 行绕到目标。只有 45/44 能避开第一排横移，
+    // 由红先从 45,48 斜穿 46,47，绿随后进入原格。
+    const walls = Array.from({length:48},(_,i)=>i+1).filter(x=>x!==46).map(x=>({
+      id:"wall-"+x,structureType:STRUCTURE_WALL,hits:800000,pos:new MockPos(x,47,TARGET),
+    } as unknown as StructureWall));
+    const {attacker,healer} = t3Pair(!locked,[...walls,tower("core",500,34,35)]);
+    const south = "E3N56";
+    Game.rooms[south] = room(south);
+    Game.map.describeExits = (n:string) => n === TARGET ? { [BOTTOM]:south } : { [TOP]:TARGET };
+    Game.map.getRoomTerrain = (n:string) => ({ get:(x:number,y:number) =>
+      y === (n===TARGET?49:0) && (x<33 || x>45) ? TERRAIN_MASK_WALL : 0 } as ReturnType<GameMap["getRoomTerrain"]>);
+    const stage = () => {
+      attacker.room = healer.room = Game.rooms[south];
+      attacker.pos = new MockPos(34,1,south) as unknown as RoomPosition;
+      healer.pos = new MockPos(35,1,south) as unknown as RoomPosition;
+    };
+    const s = attacker.memory._warTowerDrain!;
+    Object.assign(s, { strictT3:true, exitDirection:BOTTOM, retreatRoom:south, phase:locked?"breaching":"approach" });
+    if (locked) {
+      attacker.pos = new MockPos(33,48,TARGET) as unknown as RoomPosition;
+      healer.pos = new MockPos(34,48,TARGET) as unknown as RoomPosition;
+      Object.assign(s, {attackerEntry:{x:34,y:49},healerEntry:{x:35,y:49}});
+      const wall = walls.find(o=>o.pos.x===32)!;
+      attacker.memory._warBreachTargetId = wall.id;
+      rememberDrainWall(attacker,wall);
+      expect(runTowerDrainPair(attacker,TARGET,GREEN_CONFIG,true)).toBe(true);
+      expect(s.reselectRequested).toBe(true);
+      expect(s.wallGap).toBeUndefined();
+      expect(attacker.memory._warBreachTargetId).toBeUndefined();
+      expect(attacker.attack).not.toHaveBeenCalled();
+      Game.time++;
+    } else {
+      delete s.attackerEntry; delete s.healerEntry;
+    }
+    stage();
+    runTowerDrainPair(attacker,TARGET,GREEN_CONFIG,true);
+    expect(s.attackerEntry).toEqual({x:45,y:49});
+    expect(s.healerEntry).toEqual({x:44,y:49});
+  });
+
   it.each([true,false])("斜穿墙角时锁定同格新墙，踩过工地后两人确认进房才转常规 T3，治疗先行=%s", greenFirst => {
     const stone = (x:number,y:number,hits:number,id:string) => ({
       id, structureType: STRUCTURE_WALL, pos: new MockPos(x,y,TARGET), hits,

@@ -37,7 +37,6 @@ const POWER_TASKS: Partial<Record<PowerCreepTaskType, PowerConstant>> = {
   generate_ops: PWR_GENERATE_OPS,
 };
 
-const extensionSupplyIntents = new Map<string, number>();
 let capabilityCacheTick = -1;
 let capabilityCache: Record<string, PowerCreepRoomCapability> = {};
 let lifecycleTick = -1;
@@ -185,28 +184,6 @@ export function getRegenSourceLevelForRoom(roomName: string): number {
   return ensureCapabilityCache()[roomName]?.regenSourceLevel || 0;
 }
 
-function isOperateExtensionControlHealthy(roomName: string, capability: PowerCreepRoomCapability): boolean {
-  const room = Game.rooms[roomName];
-  if (!room?.controller?.isPowerEnabled) {
-    return false;
-  }
-
-  return capability.powerCreepNames.some((name) => {
-    const powerCreep = Game.powerCreeps[name];
-    return !!powerCreep &&
-      getPowerLevel(powerCreep, PWR_OPERATE_EXTENSION) > 0 &&
-      extensionSupplyIntents.get(powerCreep.name) === Game.time &&
-      (powerCreep.ticksToLive ?? 0) > POWER_CREEP_RENEW_TTL &&
-      Number.isFinite(powerCreep.ticksToLive) &&
-      powerCreep.store.getUsedCapacity(RESOURCE_OPS) >= getPowerOpsCost(powerCreep, PWR_OPERATE_EXTENSION) &&
-      (getPowerCooldown(powerCreep, PWR_OPERATE_EXTENSION) ?? Infinity) <= 1 &&
-      !!getOperateExtensionTarget(room) &&
-      powerCreep.room?.name === roomName &&
-      powerCreep.memory.lastControlTick !== undefined &&
-      powerCreep.memory.lastControlTick >= Game.time - 1;
-  });
-}
-
 export function getPowerCreepRoomEnergyPolicy(roomName: string): PowerCreepRoomEnergyPolicy {
   const capability = ensureCapabilityCache()[roomName];
   if (!capability || capability.operateExtensionLevel <= 0) {
@@ -218,8 +195,9 @@ export function getPowerCreepRoomEnergyPolicy(roomName: string): PowerCreepRoomE
   }
 
   return {
-    suppressSpawnSupply: false,
-    suppressExtensionSupply: isOperateExtensionControlHealthy(roomName, capability),
+    // 技能归属决定分工。冷却、续命、缺 OPS 或未出生都不把任务退回 carrier。
+    suppressSpawnSupply: true,
+    suppressExtensionSupply: true,
     managePowerSpawnSupply: true,
   };
 }
@@ -536,7 +514,6 @@ function syncPowerTaskWorkAnchor(powerCreep: PowerCreep, task: PowerCreepTask | 
 }
 
 function finishSuccessfulTask(powerCreep: PowerCreep, task: PowerCreepTask): void {
-  if (task.type === "operate_extension") extensionSupplyIntents.set(powerCreep.name, Game.time);
   if (task.type === "regen_source") {
     const sourceCount = powerCreep.memory.regenSourceIds?.length || 0;
     if (sourceCount > 0) {
@@ -781,7 +758,6 @@ export function runPowerCreepControl(): void {
 }
 
 export function resetPowerCreepControlCacheForTest(): void {
-  extensionSupplyIntents.clear();
   capabilityCacheTick = -1;
   capabilityCache = {};
   lifecycleTick = -1;

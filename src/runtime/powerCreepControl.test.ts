@@ -262,7 +262,21 @@ describe("powerCreepControl", () => {
     }
   });
 
-  it("ops 耗尽或冷却时恢复普通供能，并从库存补充 ops", () => {
+  it("已绑定的扩展技能在冷却、续命、未出生时都接管供能，不影响无技能房间", () => {
+    const {room} = createRoom({name:"E5N59"});
+    const pc = createPowerCreep({name:"pc", room, ticksToLive:100, ops:0,
+      powers:{ [PWR_OPERATE_EXTENSION]:{level:2,cooldown:38} }});
+    pc.memory.homeRoom = room.name;
+    installPowerCreeps(pc);
+    const policy = {suppressSpawnSupply:true,suppressExtensionSupply:true,managePowerSpawnSupply:true};
+    expect(getPowerCreepRoomEnergyPolicy(room.name)).toEqual(policy);
+    Object.assign(pc,{room:undefined,pos:undefined,ticksToLive:undefined});
+    Game.time++;
+    expect(getPowerCreepRoomEnergyPolicy(room.name)).toEqual(policy);
+    expect(getPowerCreepRoomEnergyPolicy("E3N54").suppressExtensionSupply).toBe(false);
+  });
+
+  it("ops 耗尽时保持技能接管并从库存补充 ops", () => {
     const storage = createStorage("E4N58", { energy: 100000, ops: 500 });
     const { room, powerSpawn } = createRoom({ storage });
     const pc = createPowerCreep({ room, ticksToLive: 1000, ops: 0, powers: {
@@ -270,8 +284,8 @@ describe("powerCreepControl", () => {
     } });
     installGameObjects([storage, powerSpawn]); installPowerCreeps(pc);
     pc.memory.lastControlTick = Game.time;
-    expect(getPowerCreepRoomEnergyPolicy(room.name).suppressExtensionSupply).toBe(false);
-    expect(getPowerCreepRoomEnergyPolicy(room.name).suppressSpawnSupply).toBe(false);
+    expect(getPowerCreepRoomEnergyPolicy(room.name).suppressExtensionSupply).toBe(true);
+    expect(getPowerCreepRoomEnergyPolicy(room.name).suppressSpawnSupply).toBe(true);
     runPowerCreepControl();
     expect(pc.withdraw).toHaveBeenCalledWith(storage, RESOURCE_OPS, expect.any(Number));
     expect(pc.usePower).not.toHaveBeenCalled();

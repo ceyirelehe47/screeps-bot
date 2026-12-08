@@ -153,9 +153,9 @@ function update(target: string, state: State, task?: WarTask): void {
   if (task && (bound || (active && isWatchedRebuild(task, state))) &&
       task.status !== "done" && task.status !== "failed" &&
       clearForGarrison(room, structures) && !hasCoveredBuilding(structures)) {
-    // 中转驻军需要完整的孵化和行军时间。已在场的双人队留到接班者进房，
+    // 邻房也有孵化和行军空档。已在场的双人队留到接班者离开目标房的出口格，
     // 期间不补下一代；无人可留时仍照常关闭战役。
-    const holding = state.viaRoom && task.activeGeneration?.phase === "deployed" &&
+    const holding = task.activeGeneration?.phase === "deployed" &&
       Object.values(task.activeGeneration.configNames).some(name => getLiveCreepsByConfig(name)
         .some(c => !c.spawning && c.room.name === target)) &&
       !getLiveCreepsByConfig(configName(state.sourceRoom, target))

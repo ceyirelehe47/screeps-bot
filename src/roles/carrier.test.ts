@@ -517,6 +517,28 @@ describe("carrierRole mineral hauling", () => {
 
   beforeEach(resetCarrierFixture);
 
+  it.each([STRUCTURE_SPAWN, STRUCTURE_EXTENSION])("已绑定扩展技能时取消旧 %s 配送，冷却期间改送仓库", type => {
+    const room = createRoom("W130N5", { level: 7 });
+    room.energyCapacityAvailable = 5600;
+    const old = { id: "manual-energy", room, structureType: type, pos: new MockPos(10,10,room.name),
+      store: createMockStore({},300) } as unknown as AnyStoreStructure;
+    const storage = room.storage!;
+    Object.assign(storage, {room, pos:new MockPos(11,10,room.name), store:createMockStore({},10000)});
+    const creep = createCreep(room);
+    Object.assign(creep, { store: createMockStore({ [RESOURCE_ENERGY]: 100 },800), pos: new MockPos(10,11,room.name) });
+    Game.creeps[creep.name] = creep;
+    const pc = { name:"pc", memory:{homeRoom:room.name}, powers:{[PWR_OPERATE_EXTENSION]:{level:2,cooldown:38}} } as unknown as PowerCreep;
+    Game.powerCreeps = {pc};
+    installCarrierTaskTestObjects([old,storage]);
+    Object.assign(ensureCreepAssignmentState(creep.name), {
+      carrierPlanMode:"deliver", carrierPlanTargetId:old.id, carrierPlanTargetKind:"structure",
+    });
+    getEnergyStoreTarget.mockReturnValueOnce(storage);
+    carrierRole().target(creep);
+    expect(creep.transfer).toHaveBeenCalledWith(storage,RESOURCE_ENERGY);
+    expect(ensureCreepAssignmentState(creep.name).carrierPlanTargetId).not.toBe(old.id);
+  });
+
   it("升至八级后丢弃旧的 Spawn 配送计划，同帧改补 Extension", () => {
     const room = createRoom("W130N4", { level: 8 });
     room.energyCapacityAvailable = 12900;

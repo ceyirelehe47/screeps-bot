@@ -212,7 +212,7 @@ describe("energyTargets", () => {
     expect(getEnergyStoreTarget(creep)).toBe(spawn);
   });
 
-  it("八级房有 PC 但未接管时保留 Extension 回退", () => {
+  it("绑定扩展技能的 PC 尚未出生或房间未启用 Power 也不派 carrier 补能", () => {
     const roomName = "W2N2";
     const spawn = {
       id: "dynamic-spawn",
@@ -259,10 +259,10 @@ describe("energyTargets", () => {
       [powerCreep.name]: powerCreep,
     };
 
-    expect(getEnergyStoreTarget(createCreep(room))?.id).toBe(extension.id);
+    expect(getEnergyStoreTarget(createCreep(room))).toBeNull();
   });
 
-  it("八级房 PC 未发补能意图时 carrier 只补 Extension，七级仍补 Spawn", () => {
+  it("绑定扩展技能后无需当帧使用意图，解绑后按房间等级恢复供能", () => {
     const roomName = "W3N3";
     const spawn = {
       id: "controlled-spawn",
@@ -318,6 +318,10 @@ describe("energyTargets", () => {
       [powerCreep.name]: powerCreep,
     };
 
+    expect(getEnergyStoreTarget(createCreep(room))).toBe(storage);
+    delete powerCreep.powers[PWR_OPERATE_EXTENSION];
+    powerSpawn.store = createStore(5000,5000) as unknown as StructurePowerSpawn["store"];
+    Game.time++;
     expect(getEnergyStoreTarget(createCreep(room))?.id).toBe(extension.id);
     extension.store = createStore(50, 50) as unknown as StructureExtension["store"];
     expect(getEnergyStoreTarget(createCreep(room))?.id).toBe(storage.id);

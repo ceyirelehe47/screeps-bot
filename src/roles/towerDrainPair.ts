@@ -14,7 +14,7 @@ import {
 import { clearMovementState, moveToTarget } from "@/roles/shared";
 import { isWalkableConstructionSite, isWalkableStructure } from "@/movement/common";
 import { measureCreepIntent, measureCreepDecision, measureSampledCpuPhase } from "@/runtime/cpuPhaseProfiler";
-import { damageAfterTough } from "@/runtime/powerBankCapability";
+import { damageAfterTough, effectivePower } from "@/runtime/powerBankCapability";
 import { requestCombatObservation } from "@/runtime/powerBankObserver";
 import { isRebuildStructureRelevant } from "@/runtime/warRebuildScope";
 import type { MoveToTargetOptions } from "@/movement/types";
@@ -393,19 +393,21 @@ function walkable(roomName: string, tile: { x: number; y: number }, room: Room |
 }
 
 type EntryTile = { x: number; y: number };
-interface EntryCandidate { attacker: EntryTile; healer: EntryTile; score: number; open: boolean; safe: boolean }
+interface EntryCandidate { attacker: EntryTile; healer: EntryTile; score: number; open: boolean; safe: boolean; gap?: EntryTile }
 
 function entryTerrain(roomName: string): Uint8Array { return warTerrain(roomName); }
 
 /** 内区连通性只作入口选择依据，不缓存或代替塔伤、身体和执行矩阵许可。 */
 const entryGraphs = new Map<string, { canStand(tile: EntryTile): boolean; component(tile: EntryTile): number }>();
-function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = false, ignoreCreeps = false) {
+function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = false, ignoreCreeps = false,
+  excludeRim?: DirectionConstant) {
   const structuresKey = room ? warGeometry(room, true).signature : "unseen";
   const plain = forcePlain || !!room && refillableTowers(room).length > 0;
   const sites = room?.find(FIND_CONSTRUCTION_SITES) ?? [];
   const hostiles = ignoreCreeps ? [] : room?.find(FIND_HOSTILE_CREEPS) ?? [];
   const key = `${warTerrainVersion(roomName)}:${roomName}:${structuresKey}:${plain}:${room?.controller?.pos?.x}:${room?.controller?.pos?.y}:${sites.filter(s => s.my && !isWalkableConstructionSite(s)).map(s => `${s.pos.x}:${s.pos.y}`).sort().join("|")}:${hostiles.map(c => `${c.pos.x}:${c.pos.y}`).sort().join("|")}`;
-  const old = entryGraphs.get(key); if (old) return old;
+  const cacheKey = excludeRim ? key + ":inner:" + excludeRim : key;
+  const old = entryGraphs.get(cacheKey); if (old) return old;
   const terrain = entryTerrain(roomName);
   const structures = room ? warGeometry(room).structures : [];
   const roads = new Set(structures.filter(s => s.structureType === STRUCTURE_ROAD).map(s => s.pos.x * 50 + s.pos.y));
@@ -420,6 +422,13 @@ function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = f
   if (room) for (const site of room.find(FIND_CONSTRUCTION_SITES)) if (site.my && !isWalkableConstructionSite(site)) passable[site.pos.x * 50 + site.pos.y] = 0;
   if (room) for (const object of [...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS), ...room.find(FIND_DEPOSITS), ...hostiles]) {
     passable[object.pos.x * 50 + object.pos.y] = 0;
+  }
+  // 入口内侧第一排可能横跨整段出口。仅在验证直接入口时剔除这一排，
+  // 避免一处斜角缺口让隔着十几格厚墙的入口也被判为可直接深入。
+  if (excludeRim) for (let i = 1; i <= 48; i++) {
+    const at = excludeRim === LEFT ? 50 + i : excludeRim === RIGHT ? 48 * 50 + i
+      : i * 50 + (excludeRim === TOP ? 1 : 48);
+    passable[at] = 0;
   }
   const components = new Uint16Array(2500);
   const queue = new Uint16Array(2500);
@@ -446,7 +455,7 @@ function entryRoomGraph(roomName: string, room: Room | undefined, forcePlain = f
     component: (tile: EntryTile): number => tile.x >= 1 && tile.x <= 48 && tile.y >= 1 && tile.y <= 48 ? components[tile.x * 50 + tile.y] : 0,
   };
   if (entryGraphs.size >= 32) entryGraphs.delete(entryGraphs.keys().next().value!);
-  entryGraphs.set(key, result); return result;
+  entryGraphs.set(cacheKey, result); return result;
 }
 
 function evaluateEntries(state: TowerDrainPairState, attacker: Creep, healer: Creep, room: Room, confirmTopology = false) {
@@ -471,6 +480,24 @@ function evaluateEntries(state: TowerDrainPairState, attacker: Creep, healer: Cr
   }
   const inward = opposite(direction);
   const offsets: Record<number, [number, number]> = { 1: [0, -1], 2: [1, -1], 3: [1, 0], 4: [1, 1], 5: [0, 1], 6: [-1, 1], 7: [-1, 0], 8: [-1, -1] };
+  // 双人同步离开边界后，攻击手可先穿单格，治疗跟进原格。这里只证明有路，
+  // 入口仍需通过动态连通、承伤和撤退检查，执行时再核实占位。
+  const inner = state.strictT3 && !confirmTopology && cores.length
+    ? entryRoomGraph(room.name, room, true, true, direction) : undefined;
+  const coreComponents = new Set<number>();
+  if (inner) for (const core of cores) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    const component = inner.component({ x: core.pos.x + dx, y: core.pos.y + dy });
+    if (component) coreComponents.add(component);
+  }
+  const directGap = (red: EntryTile, green: EntryTile): EntryTile | undefined => {
+    if (!inner || !coreComponents.size) return;
+    const [dx, dy] = offsets[inward];
+    if (![red, green].every(p => target.canStand({x:p.x + dx, y:p.y + dy}))) return;
+    for (const side of [0, -1, 1]) {
+      const p = { x: red.x + 2 * dx + side * dy, y: red.y + 2 * dy + side * dx };
+      if (target.canStand(p) && coreComponents.has(inner.component(p))) return p;
+    }
+  };
   const pairOpen = (red: EntryTile, green: EntryTile): boolean => [inward, ((inward + 6) % 8 + 1) as DirectionConstant, (inward % 8 + 1) as DirectionConstant].some(step => {
     const [dx, dy] = offsets[step];
     return [red, green].every(tile => openComponents.has(target.component({ x: tile.x + dx, y: tile.y + dy })));
@@ -488,25 +515,29 @@ function evaluateEntries(state: TowerDrainPairState, attacker: Creep, healer: Cr
   const hostileDamage = state.strictT3 ? hostileDamageModel(room) : undefined;
   const healing = bodyModel(healer).heal(healer.hits);
   let best: EntryCandidate | undefined;
+  const priority = (c: EntryCandidate) => c.open && c.safe ? (c.gap ? 2 : 1) : 0;
   for (let coordinate = 1; coordinate < 48; coordinate++) {
-    const red = borderTile(direction, coordinate);
-    const green = borderTile(direction, coordinate + 1);
+    let red = borderTile(direction, coordinate);
+    let green = borderTile(direction, coordinate + 1);
     if (![red, green].every(tile => target.canStand(tile) && source.canStand(outsideTile(tile, direction)) && source.canStand(outsideTile(tile, direction, true)))) continue;
     const sourceComponent = source.component(outsideTile(red, direction, true));
     if (!sourceComponent || source.component(outsideTile(green, direction, true)) !== sourceComponent
       || anchors.some(tile => tile && source.component(tile) !== sourceComponent)) continue;
+    let gap = directGap(red, green);
+    if (!gap && inner) {
+      gap = directGap(green, red);
+      if (gap) [red, green] = [green, red];
+    }
     const worst = Math.max(towers.reduce((sum, tower) => sum + towerPowerAt(tower, red), 0), towers.reduce((sum, tower) => sum + towerPowerAt(tower, green), 0));
     if (hostileDamage && Math.max(damageAfterTough(attacker.body, worst + hostileDamage(red)),
       damageAfterTough(healer.body, worst + hostileDamage(green))) > healing) continue;
     const travel = attacker.room.name === sourceName && healer.room.name === sourceName
       ? range(attacker.pos, outsideTile(red, direction, true)) + range(healer.pos, outsideTile(green, direction, true)) : 0;
     const score = worst * 1000 + travel;
-    const candidate = { attacker: red, healer: green, score, open: pairOpen(red, green), safe: worst * 2 + DAMAGE_RESERVE < Math.min(attacker.hits, healer.hits) };
-    const preferred = candidate.open && candidate.safe;
-    const bestPreferred = !!best && best.open && best.safe;
-    if (!best || preferred && !bestPreferred || preferred === bestPreferred && score < best.score) best = candidate;
+    const candidate = { attacker: red, healer: green, score, gap, open: pairOpen(red, green), safe: worst * 2 + DAMAGE_RESERVE < Math.min(attacker.hits, healer.hits) };
+    if (!best || priority(candidate) > priority(best) || priority(candidate) === priority(best) && score < best.score) best = candidate;
   }
-  return { best, currentOpen };
+  return { best, currentOpen, currentGap: state.attackerEntry && state.healerEntry && directGap(state.attackerEntry, state.healerEntry) };
 }
 
 function chooseEntry(state: TowerDrainPairState, attacker: Creep, healer: Creep, room: Room, evaluation = evaluateEntries(state, attacker, healer, room)): boolean {
@@ -920,9 +951,30 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
     // 只在旧入口附近检查死袋；各候选共享本次两房连通图，不逐入口运行寻路。
     if (range(attacker.pos, state.attackerEntry) <= 2 && range(healer.pos, state.healerEntry) <= 2) {
       const evaluation = readEntries();
+      // 沿边相通不等于当前站位可以穿墙。只有旧墙还在、改道比继续拆更快时，
+      // 才打破旧锁定。1 血重建墙和刚打开的缺口仍使用原来的连续斜穿逻辑。
+      const gap = state.wallGap;
+      const oldWall = strictT3 && canSustain && gap && gap.until >= Game.time &&
+        range(gap, attacker.pos) === 1 && evaluation.best?.gap && evaluation.best.safe && evaluation.best.open
+        ? room.find(FIND_STRUCTURES).find(s => s.structureType === STRUCTURE_WALL && range(s.pos, gap) === 0) : undefined;
+      let detour = false;
+      if (oldWall && evaluation.best) {
+        const travel = range(state.attackerEntry, evaluation.best.attacker) + 6;
+        if (oldWall.hits > effectivePower(attacker.body, ATTACK) * travel) {
+          const nearby = evaluation.currentGap;
+          if (nearby && range(attacker.pos, nearby) === 1 && pressure?.(nearby, attacker.pos).safe) {
+            state.wallGap = { ...nearby, until: Game.time + 12 };
+            delete attacker.memory._warBreachTargetId;
+          } else if (!nearby && range(state.attackerEntry, evaluation.best.attacker) > 1) {
+            detour = true;
+            delete state.wallGap;
+            delete attacker.memory._warBreachTargetId;
+          }
+        }
+      }
       // 远处移动中的维修工可能短暂截断单格通道。可持续承伤时，只有固定障碍也封死才换入口。
-      if (!evaluation.currentOpen && evaluation.best?.open && evaluation.best.safe
-        && (!strictT3 || !canSustain || !evaluateEntries(state, attacker, healer, room, true).currentOpen)) {
+      if (detour || (!evaluation.currentOpen && evaluation.best?.open && evaluation.best.safe
+        && (!strictT3 || !canSustain || !evaluateEntries(state, attacker, healer, room, true).currentOpen))) {
         state.reselectRequested = true;
         state.phase = "retreating";
         state.blocker = "entry_reselection_retreat";

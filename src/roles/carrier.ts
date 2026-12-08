@@ -1,3 +1,4 @@
+import { getPowerCreepRoomEnergyPolicy } from "@/runtime/powerCreepControl";
 import { skipSpawnRefill } from "@/runtime/spawnEnergy";
 import { resolveRoomEnergyPolicyForRoom } from "@/runtime/roomEnergyPolicy";
 import { retireCreep } from "@/runtime/retirement";
@@ -589,8 +590,17 @@ function getPlannedDeliveryTarget(creep: Creep): AnyStoreStructure | null {
   }
 
   const structureTarget = plannedTarget as AnyStoreStructure;
-  if ((structureTarget.structureType === STRUCTURE_SPAWN && skipSpawnRefill(getAssignedCarrierRoom(creep))) ||
-      structureTarget.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
+  if (isSpawnOrExtensionTarget(structureTarget)) {
+    const policy = getPowerCreepRoomEnergyPolicy(getAssignedCarrierRoomName(creep));
+    const suppressed = structureTarget.structureType === STRUCTURE_SPAWN
+      ? policy.suppressSpawnSupply || skipSpawnRefill(getAssignedCarrierRoom(creep))
+      : policy.suppressExtensionSupply;
+    if (suppressed) {
+      clearPostTransferPlan(creep);
+      return null;
+    }
+  }
+  if (structureTarget.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
     clearPostTransferPlan(creep);
     return null;
   }

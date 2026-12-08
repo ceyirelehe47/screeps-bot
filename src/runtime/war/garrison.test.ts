@@ -126,6 +126,42 @@ it("只接纳明确指定且两段都相邻的中转路线，驻军由原母房�
   expect(Game.creeps.red.memory._recycleToRoom).toBe(h);
 });
 
+it("邻房补剿主力留到驻军孵化完毕并实际进房，接班前重建塔会取消交接", () => {
+  step(20);
+  Memory.cfg!.warRebuildWatch = { watch: { sourceRoom: order.warSourceRoom, enemyUsername: enemy,
+    targetRooms: [target], intervalTicks: 10 } };
+  Memory.runtime!.warRebuildWatch = { watch: { armedAt: 100, clearedRooms: [target],
+    targets: { [target]: { lastTriggeredAt: Game.time } } } };
+  const main = `${home}:war:${target}:g1:meleeAttacker:0`;
+  const active: WarTask = { ...task(target), sourceRoom: home, createdAt: Game.time, rebuildIgnoreStructureIds: [],
+    activeGeneration: { id: 1, phase: "deployed", createdAt: Game.time, boostTaskId: "t",
+      configNames: { meleeAttacker: main, healer: `${home}:war:${target}:g1:healer:0` } } };
+  Memory.data!.war![target] = active;
+  const place = (name: string, configName: string, room: string, x: number, spawning = false) => {
+    const memory = Memory.creeps[name] = { configName, role: name === "guard" ? "warGuard" : "meleeAttacker" };
+    Game.creeps[name] = { name, room: Game.rooms[room], pos: new MockPos(x,20,room), spawning, memory } as unknown as Creep;
+  };
+  place("red",main,target,25);
+  place("guard",key,home,16,true);
+  step(150); admitWarTasks(Memory.data!.war!);
+  expect(active.garrisonHandoffAt).toBe(Game.time);
+  expect(active.status).toBe("clearing");
+  expect(active.activeGeneration!.id).toBe(1);
+  expect(Game.creeps.red.memory._recycleToRoom).toBeUndefined();
+  place("guard",key,home,1); step();
+  expect(active.garrisonHandoffAt).toBe(Game.time);
+  Game.rooms[target] = station(target,[structure(STRUCTURE_TOWER)]); step();
+  expect(active.garrisonHandoffAt).not.toBe(Game.time);
+  expect(Memory.runtime!.warGarrisons![target].blocker).toBe("tower_rebuilt");
+  expect(Game.creeps.red.memory._recycleToRoom).toBeUndefined();
+  Game.rooms[target] = station(target);
+  place("guard",key,target,49); step();
+  expect(active.status).toBe("clearing");
+  place("guard",key,target,48); step();
+  expect(active.status).toBe("done");
+  expect(Game.creeps.red.memory._recycleToRoom).toBe(home);
+});
+
 it("接管后结束旧监视器自动补剿并清队列，避免再生红绿队，保留独立手动战役", () => {
   step(20);
   Memory.cfg!.warRebuildWatch = { watch: { sourceRoom: order.warSourceRoom, enemyUsername: enemy,
