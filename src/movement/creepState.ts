@@ -13,6 +13,8 @@ export interface CreepMovementState {
   workAnchor?: WorkAnchor;
   /** PB 跟随连续无路时允许领队回靠；只保留 heap 状态，随单位清理。 */
   pairFollowFailure?: { attackerId: string; at: number; count: number };
+  /** 只保留上一帧近战目标的位置，区分对手撤离和自己后退。 */
+  meleeTrack?: { id: string; room: string; x: number; y: number; tick: number; receding: boolean };
 }
 
 type MovementStateStore = Record<string, CreepMovementState>;

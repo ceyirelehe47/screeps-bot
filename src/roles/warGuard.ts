@@ -2,6 +2,7 @@ import { searchRoomPath } from "@/movement/roomPath";
 import { isExitTile } from "@/movement/common";
 import { moveOffExit } from "@/movement/traffic";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
+import { rangedPursuitRange } from "@/roles/rangedPursuit";
 import { isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
 import { retireCreep } from "@/runtime/retirement";
 import type { RoleFactory } from "@/types/system";
@@ -125,8 +126,8 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
     if (!danger && rebuild?.step) {
       moveToTarget(creep, rebuild.step.pos, 0, { reusePath: 3, maxRooms: 1 });
     } else if (objective) {
-      const dangerous = armed.some(c => c === objective && c.getActiveBodyparts(ATTACK) > 0);
-      const range = dangerous ? 3 : melee ? 1 : 2;
+      const dangerous = armed.find(c => c === objective && c.getActiveBodyparts(ATTACK) > 0);
+      const range = dangerous ? rangedPursuitRange(creep, dangerous) : melee ? 1 : 2;
       if (!creep.pos.inRangeTo(objective.pos, range)) {
         moveToTarget(creep, objective, range, { reusePath: 2, maxRooms: 1, avoidExitTiles: true });
       }

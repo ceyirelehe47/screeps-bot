@@ -1,5 +1,6 @@
 import { enterSiegeRoom } from "@/runtime/war/siegeEntry";
 import { hasGarrison, isArmed, isGarrisonBlocker } from "@/runtime/war/garrisonPolicy";
+import { rangedPursuitRange } from "@/roles/rangedPursuit";
 import { searchMovementPath } from "@/movement/pathSearch";
 import { towerAttackPowerAt } from "@/runtime/combatTowerThreat";
 import { isWalkableStructure } from "@/movement/common";
@@ -228,7 +229,8 @@ function targetsInRoom(room: Room, spawns: StructureSpawn[]): SiegeTargets {
 }
 
 const siegeHealing = new WeakMap<Room, { tick: number; assigned: Map<string, number> }>();
-function healAndShoot(group: Creep[], room: Room, target?: Structure, gates?: ReadonlyMap<Creep, Structure>): void {
+function healAndShoot(group: Creep[], room: Room, target?: Structure, gates?: ReadonlyMap<Creep, Structure>,
+  pursuit?: Creep | PowerCreep): void {
   const incoming = new Map<string, number>();
   let frame = siegeHealing.get(room);
   if (!frame || frame.tick !== Game.time) {
@@ -286,6 +288,10 @@ function healAndShoot(group: Creep[], room: Room, target?: Structure, gates?: Re
       else c.rangedHeal(best);
       const power = effectivePower(c.body, HEAL);
       assigned.set(best.id, (assigned.get(best.id) ?? 0) + power * (close ? 1 : 1 / 3));
+    }
+    if (pursuit && c.pos.inRangeTo(pursuit, 3) && c.getActiveBodyparts(RANGED_ATTACK)) {
+      c.rangedAttack(pursuit);
+      continue;
     }
     const core = siegeWeaponRange(c) === 3 && spawns
       .filter((spawn) => c.pos.inRangeTo(spawn, 3))
@@ -471,10 +477,11 @@ export function runSiegeFormation(creep: Creep, task: WarTask): void {
       const enemy = room.find(FIND_HOSTILE_CREEPS).find(isArmed) ?? room.find(FIND_HOSTILE_POWER_CREEPS)[0];
       const shield = enemy && room.lookForAt(LOOK_STRUCTURES, enemy.pos).find(s => s.structureType === STRUCTURE_RAMPART);
       if (!shield) {
-        healAndShoot(group, room);
+        healAndShoot(group, room, undefined, undefined, enemy);
         if (enemy) for (const c of group) {
-          if (!c.pos.inRangeTo(enemy,3)) c.moveTo(enemy.pos, {...walk, range: 3});
-          else if (c.getActiveBodyparts(RANGED_ATTACK)) c.rangedAttack(enemy);
+          const ranged = c.getActiveBodyparts(RANGED_ATTACK) > 0;
+          const followRange = ranged ? rangedPursuitRange(c, enemy) : 3;
+          if (!c.fatigue && !c.pos.inRangeTo(enemy, followRange)) c.moveTo(enemy.pos, { ...walk, range: followRange });
         }
         return;
       }

@@ -3,6 +3,7 @@ import { getTickContextService } from "@/runtime/runtimeServices";
 import { issueMove, moveOffExit } from "@/movement/traffic";
 import { remoteGuardEnemy } from "@/runtime/remoteMiningMissionPolicy";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
+import { rangedPursuitRange } from "@/roles/rangedPursuit";
 import { getPositionAtDirection, isExitTile } from "@/movement/common";
 import type { RoleFactory } from "@/types/system";
 import type { RemoteDefenseReason } from "@/runtime/remoteMining";
@@ -335,11 +336,10 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
         } else {
           creep.rangedAttack(target);
         }
-      } else {
-        moveToTarget(creep, target, 3, { reusePath: 5, avoidExitTiles: true, ...(guardEnemy ? { maxRooms: 1 } : {}) });
       }
 
-      const shouldFleeMelee = hasBodyPart(target, ATTACK) && targetRange < 3;
+      const followRange = rangedPursuitRange(creep, target);
+      const shouldFleeMelee = hasBodyPart(target, ATTACK) && targetRange < followRange;
       const shouldStepOffExit = isExitTile(creep.pos) && targetRange <= 3;
       if (shouldFleeMelee || shouldStepOffExit) {
         const fleeDir = getSafeFleeDirection(creep, target, targetRange);
@@ -347,6 +347,9 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
         if (fleeDir !== null) {
           issueMove(creep, fleeDir);
         }
+      } else if (targetRange > followRange && !creep.fatigue) {
+        // 发出远程攻击后同 tick 仍可移动。追到两格，目标再走一步仍在射程内。
+        moveToTarget(creep, target, followRange, { reusePath: 2, avoidExitTiles: true, maxRooms: 1 });
       }
 
       return false;

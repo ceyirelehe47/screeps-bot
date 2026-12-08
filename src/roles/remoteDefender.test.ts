@@ -9,6 +9,7 @@ jest.mock("@/runtime/cpuPhaseProfiler", () => ({
 }));
 
 import { remoteDefenderRole } from "@/roles/remoteDefender";
+import { clearCreepMovementStateForTest } from "@/movement/creepState";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { createMockPowerBankCreep, MockPos } from "@mock/powerBank";
 import type { RemoteMiningTask, RemoteDefenseReason } from "@/runtime/remoteMining";
@@ -120,6 +121,7 @@ function setupMemory(task?: RemoteMiningTask) {
 describe("remoteDefenderRole", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    clearCreepMovementStateForTest();
     Game.time = 100;
     Memory.cfg = {};
     (Memory as any).data = {};
@@ -128,6 +130,65 @@ describe("remoteDefenderRole", () => {
   });
 
   describe("combat actions", () => {
+    it.each([RANGED_ATTACK, WORK, HEAL])("三格射击同时跟进，连续追击 %s 不漏掉隔帧攻击", part => {
+      setupMemory(setupTask());
+      Memory.cfg = { remoteMining: { guardedRooms: { [TARGET_ROOM]: { sourceRoom:SOURCE_ROOM,enemyUsername:"TooAngel" } } } };
+      const guard = makeCreep({x:31,y:34});
+      const foe = makeHostile({username:"TooAngel",x:31,y:31,body:[{type:part,hits:100},{type:MOVE,hits:100}]});
+      guard.room.find = jest.fn((kind:number) => kind === FIND_HOSTILE_CREEPS ? [foe] : []) as unknown as Room["find"];
+      const role = remoteDefenderRole(TARGET_ROOM);
+      for (let i=0;i<5;i++) {
+        role.target(guard);
+        expect(guard.rangedAttack).toHaveBeenCalledTimes(i+1);
+        expect(moveToTarget).toHaveBeenCalledTimes(i+1);
+        expect(moveToTarget).toHaveBeenLastCalledWith(guard,foe,2,expect.objectContaining({maxRooms:1,avoidExitTiles:true}));
+        // 双方同速向东北移动。每帧都用更新后的目标坐标重新做决策。
+        guard.pos = new MockPos(32+i,33-i,TARGET_ROOM) as unknown as RoomPosition;
+        foe.pos = new MockPos(32+i,30-i,TARGET_ROOM) as unknown as RoomPosition;
+        Game.time++;
+      }
+      expect(guard.rangedMassAttack).not.toHaveBeenCalled();
+    });
+
+    it("两格内维持射击，疲劳时不寻路，低血时优先撤回", () => {
+      const guard = makeCreep(), foe = makeHostile({x:27,body:[{type:RANGED_ATTACK,hits:100}]});
+      guard.room.find = jest.fn((kind:number)=>kind===FIND_HOSTILE_CREEPS?[foe]:[]) as unknown as Room["find"];
+      const role = remoteDefenderRole(TARGET_ROOM);
+      role.target(guard);
+      Game.time++; foe.pos = new MockPos(28,25,TARGET_ROOM) as unknown as RoomPosition;
+      guard.fatigue = 2; role.target(guard);
+      expect(guard.rangedAttack).toHaveBeenCalledTimes(2);
+      expect(moveToTarget).not.toHaveBeenCalled();
+      Game.time++; guard.fatigue = 0; guard.hits = 400; role.target(guard);
+      expect(guard.heal).toHaveBeenCalledWith(guard);
+      expect(moveToTargetRoom).toHaveBeenCalledWith(guard,SOURCE_ROOM,undefined,expect.anything());
+      expect(moveToTarget).not.toHaveBeenCalled();
+    });
+
+    it("近战敌人保持三格时不贴近，确认远离后可边打边追，换人或缺帧不沿用方向", () => {
+      const guard = makeCreep();
+      let foe = makeHostile({x:28});
+      Object.assign(foe,{fatigue:0});
+      guard.room.find = jest.fn((kind:number)=>kind===FIND_HOSTILE_CREEPS?[foe]:[]) as unknown as Room["find"];
+      const role = remoteDefenderRole(TARGET_ROOM);
+      role.target(guard); Game.time++; role.target(guard);
+      expect(moveToTarget).not.toHaveBeenCalled();
+      Game.time++;
+      guard.pos = new MockPos(26,25,TARGET_ROOM) as unknown as RoomPosition;
+      foe.pos = new MockPos(29,25,TARGET_ROOM) as unknown as RoomPosition;
+      role.target(guard);
+      expect(moveToTarget).toHaveBeenCalledWith(guard,foe,2,expect.anything());
+      Game.time++;
+      guard.pos = new MockPos(27,25,TARGET_ROOM) as unknown as RoomPosition;
+      foe = Object.assign(makeHostile({x:30,id:"other"}),{fatigue:0});
+      role.target(guard);
+      Game.time+=2;
+      guard.pos = new MockPos(28,25,TARGET_ROOM) as unknown as RoomPosition;
+      foe.pos = new MockPos(31,25,TARGET_ROOM) as unknown as RoomPosition;
+      role.target(guard);
+      expect(moveToTarget).toHaveBeenCalledTimes(1);
+      expect(guard.rangedAttack).toHaveBeenCalledTimes(5);
+    });
     it("采矿恢复后继续前往同一外矿并在两矿之间待命，停止指令后按原逻辑回家", () => {
       const task = setupTask();
       task.containerPositions = { a:{x:31,y:24,roomName:TARGET_ROOM}, b:{x:45,y:44,roomName:TARGET_ROOM} };
@@ -197,6 +258,7 @@ describe("remoteDefenderRole", () => {
       remoteDefenderRole(TARGET_ROOM).target(creep);
 
       expect(creep.rangedAttack).toHaveBeenCalledWith(core);
+      expect(moveToTarget).not.toHaveBeenCalled();
       expect(creep.rangedAttack).not.toHaveBeenCalledWith(playerTower);
       expect(creep.rangedMassAttack).not.toHaveBeenCalled();
     });

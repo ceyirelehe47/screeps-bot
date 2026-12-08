@@ -108,3 +108,23 @@ it("窄道中两名医疗兵同时保持近身互保，攻击手等待下一步�
   for (const c of soldiers) expect(medics.some(h => pos(h).isNearTo(pos(c)))).toBe(true);
   expect(new Set([...steps.values()].map(p => p.x*50+p.y)).size).toBe(4);
 });
+
+it("清理残兵时远程队员在三格只开火一次，并在同一帧跟进到两格", () => {
+  const targetRoom = "E3N2", sourceRoom = "E1N2";
+  const task = { targetRoom, sourceRoom, squad:"siege", siegeAnchors:{0:{x:20,y:20}},
+    status:"clearing", reason:"manual", attempts:1, createdAt:12, updatedAt:12, siegeLaunched:true } as WarTask;
+  Memory.runtime = { warGarrisons: { [targetRoom]: { sourceRoom, enemyUsername:"enemy", warSourceRoom:sourceRoom,
+    warCreatedAt:task.createdAt, activatedAt:Game.time } } };
+  const actor = createMockPowerBankCreep("siegeUnit", {roomName:targetRoom,x:20,y:20,
+    body:[{type:RANGED_ATTACK,hits:100},{type:MOVE,hits:100}],
+    memory:{role:"siegeUnit",roleArgs:[targetRoom,"","task","","ranger","0"]}});
+  const enemy = createMockPowerBankCreep("enemy", {roomName:targetRoom,x:23,y:20,
+    body:[{type:RANGED_ATTACK,hits:100},{type:MOVE,hits:100}]});
+  Object.assign(enemy,{my:false,owner:{username:"enemy"}});
+  actor.room = {name:targetRoom,find:(kind:FindConstant)=>kind===FIND_MY_CREEPS?[actor]:kind===FIND_HOSTILE_CREEPS?[enemy]:[],
+    lookForAt:()=>[], getEventLog:()=>[]} as unknown as Room;
+  runSiegeFormation(actor,task);
+  expect(actor.rangedAttack).toHaveBeenCalledTimes(1);
+  expect(actor.rangedAttack).toHaveBeenCalledWith(enemy);
+  expect(actor.moveTo).toHaveBeenCalledWith(enemy.pos, expect.objectContaining({range:2,maxRooms:1}));
+});

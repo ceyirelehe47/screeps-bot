@@ -103,6 +103,21 @@ const structure = (type: StructureConstant, x:number, owner = enemy) => ({
 const hostile = (x:number, part?: BodyPartConstant) => ({
   owner:{username:enemy},pos:new MockPos(x,25,target),getActiveBodyparts:(p:BodyPartConstant)=> Number(p===part),
 });
+it("近战敌人远离时驻军同步射击与跟进，目标站定后恢复三格间距", () => {
+  const foe = { ...hostile(28,ATTACK), id:"guard-foe",fatigue:0 };
+  const guard = setup([foe],[],[],true);
+  guard.name = "guard-chase";
+  role.target(guard);
+  expect(moveToTarget).not.toHaveBeenCalled();
+  Game.time++;
+  guard.pos = new MockPos(26,25,target) as unknown as RoomPosition;
+  foe.pos = new MockPos(29,25,target);
+  role.target(guard);
+  expect(moveToTarget).toHaveBeenCalledWith(guard,foe,2,expect.objectContaining({maxRooms:1}));
+  Game.time++; role.target(guard);
+  expect(moveToTarget).toHaveBeenCalledTimes(1);
+  expect(guard.rangedAttack).toHaveBeenCalledTimes(3);
+});
 it("满血贴身近远双打，负伤自疗仍远射，先处理会还击的守军", () => {
   const danger = hostile(26,RANGED_ATTACK);
   const guard = setup([hostile(26,WORK),danger,hostile(24)],[],[structure(STRUCTURE_LAB,24)],true);
