@@ -1,3 +1,4 @@
+import { isDefendingPowerBankSource } from "@/roles/powerBankHomeDefense";
 import { bindSquad, claimSquadMovement } from "@/runtime/squads/squad";
 import { retireCreep } from "@/runtime/retirement";
 import { clearMovementState, moveToTarget, moveToTargetRoom } from "@/roles/shared";
@@ -516,6 +517,8 @@ function canPairLeaveExit(pair: PowerBankPairContext, direction: DirectionConsta
 
 /** 任一角色首先执行都为整对提交一次移动，后续 source/target 不再覆盖。 */
 export function coordinatePowerBankPairMovement(pair: PowerBankPairContext, fallbackEncodedRoute?: string): void {
+  // 搭档分处边界两侧时，外房成员不能替正在协防的单位提交跨房移动。
+  if (isDefendingPowerBankSource(pair.attacker, pair.task) || isDefendingPowerBankSource(pair.healer, pair.task)) return;
   if (pairMovementGame !== Game || pairMovementTick !== Game.time) {
     pairMovementGame = Game;
     pairMovementTick = Game.time;

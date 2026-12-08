@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { createOutboundLifecycle, deferOutboundTask, orderOutboundWork, outboundStageEnded, outboundRetryDue } from "@/runtime/outboundMissionLifecycle";
 import { hasAcceptedSpawn, replaceSpawnQueue } from "@/runtime/spawnRequests";
 import { evaluateOutboundAdmission, getRoomMissionMode, getSpawnAdmission } from "@/runtime/outboundMissionPolicy";
@@ -275,7 +276,7 @@ function admit(task: DepositHarvestTask, config: DepositHarvestConfig): boolean 
   const sources: Array<{ room: Room; route: string[]; destination: StructureStorage | StructureTerminal; spawns: StructureSpawn[] }> = [];
   let sourceBlocker: string | undefined;
   for (const room of getTickContextService().getMyRooms()) {
-    if (room.energyCapacityAvailable < cost || room.energyAvailable < cost) continue;
+    if (creepEnergyCapacity(room) < cost || room.energyAvailable < cost) continue;
     const admission = evaluateOutboundAdmission(getRoomMissionMode(room.name), { family: "deposit", intent: "expedition", committed: false, taskId: task.id });
     if (admission.allowed === false) { sourceBlocker ??= admission.reason; continue; }
     const route = findDepositSafeRoute(room.name, task.targetRoom);

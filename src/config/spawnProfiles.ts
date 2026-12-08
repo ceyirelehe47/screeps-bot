@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { SIEGE_BODIES } from "@/runtime/war/siegeRoster";
 import type { RoleName } from "@/types/system";
 import { COLONIZATION_UPGRADER_BODY } from "@/config/colonizationSupport";
@@ -22,6 +23,7 @@ export const HUB_UPGRADER_BODY: BodyPartConstant[] = [
 
 function clampByCapacity(parts: BodyPartConstant[], room: Room): BodyPartConstant[] {
   const result: BodyPartConstant[] = [];
+  const capacity = creepEnergyCapacity(room);
   let total = 0;
 
   for (const part of parts) {
@@ -29,7 +31,7 @@ function clampByCapacity(parts: BodyPartConstant[], room: Room): BodyPartConstan
       break;
     }
     const cost = BODYPART_COST[part];
-    if (total + cost > room.energyCapacityAvailable) {
+    if (total + cost > capacity) {
       break;
     }
     total += cost;
@@ -44,7 +46,7 @@ function oneOneOneBody(room: Room): BodyPartConstant[] {
   // 按完整组限制体型，避免 50 节截断把最后一组的 MOVE 切掉。
   const tripletCount = Math.max(1, Math.min(
     Math.floor(MAX_BODY_SIZE / 3),
-    Math.floor(room.energyCapacityAvailable / tripletCost),
+    Math.floor(creepEnergyCapacity(room) / tripletCost),
   ));
   const parts: BodyPartConstant[] = [];
 
@@ -62,7 +64,7 @@ function twoToOneWorkMoveBody(room: Room): BodyPartConstant[] {
     1,
     Math.min(
       maxUnitsByBodySize,
-      Math.floor(room.energyCapacityAvailable / unitCost),
+      Math.floor(creepEnergyCapacity(room) / unitCost),
     ),
   );
   const parts: BodyPartConstant[] = [];
@@ -93,7 +95,7 @@ const COLONIZER_HARVESTER_BODY: BodyPartConstant[] = [
 
 export function getHarvesterBody(room: Room): BodyPartConstant[] {
   const fixedBodyCost = FIXED_MINER_BODY.reduce((sum, part) => sum + BODYPART_COST[part], 0);
-  if (room.energyCapacityAvailable >= fixedBodyCost) {
+  if (creepEnergyCapacity(room) >= fixedBodyCost) {
     return [...FIXED_MINER_BODY];
   }
 
@@ -138,7 +140,7 @@ export function getLinkMinerBody(room: Room): BodyPartConstant[] {
 
 function homeDefenderBody(room: Room): BodyPartConstant[] {
   const unitCost = BODYPART_COST[ATTACK] + BODYPART_COST[MOVE];
-  const unitCount = Math.max(1, Math.min(25, Math.floor(room.energyCapacityAvailable / unitCost)));
+  const unitCount = Math.max(1, Math.min(25, Math.floor(creepEnergyCapacity(room) / unitCost)));
   const parts: BodyPartConstant[] = [];
 
   for (let i = 0; i < unitCount; i++) {
@@ -150,7 +152,7 @@ function homeDefenderBody(room: Room): BodyPartConstant[] {
 
 function meleeAttackBody(room: Room): BodyPartConstant[] {
   const unitCost = BODYPART_COST[TOUGH] + BODYPART_COST[ATTACK] + BODYPART_COST[MOVE] * 2;
-  const unitCount = Math.max(1, Math.min(10, Math.floor(room.energyCapacityAvailable / unitCost)));
+  const unitCount = Math.max(1, Math.min(10, Math.floor(creepEnergyCapacity(room) / unitCost)));
   const parts: BodyPartConstant[] = [];
 
   for (let i = 0; i < unitCount; i++) {
@@ -162,7 +164,7 @@ function meleeAttackBody(room: Room): BodyPartConstant[] {
 
 function healerBody(room: Room): BodyPartConstant[] {
   const pairCost = BODYPART_COST[HEAL] + BODYPART_COST[MOVE];
-  const pairCount = Math.max(1, Math.min(8, Math.floor(room.energyCapacityAvailable / pairCost)));
+  const pairCount = Math.max(1, Math.min(8, Math.floor(creepEnergyCapacity(room) / pairCost)));
   const parts: BodyPartConstant[] = [];
 
   for (let i = 0; i < pairCount; i++) {
@@ -192,7 +194,7 @@ function powerBankHealerBody(room: Room): BodyPartConstant[] {
 
 function powerBankHaulerBody(room: Room): BodyPartConstant[] {
   const pairCost = BODYPART_COST[CARRY] + BODYPART_COST[MOVE];
-  const pairCount = Math.max(1, Math.min(25, Math.floor(room.energyCapacityAvailable / pairCost)));
+  const pairCount = Math.max(1, Math.min(25, Math.floor(creepEnergyCapacity(room) / pairCost)));
   const parts: BodyPartConstant[] = [];
 
   for (let i = 0; i < pairCount; i++) {
@@ -203,7 +205,7 @@ function powerBankHaulerBody(room: Room): BodyPartConstant[] {
 }
 
 function remoteDefenderBody(room: Room): BodyPartConstant[] {
-  const capacity = room.energyCapacityAvailable;
+  const capacity = creepEnergyCapacity(room);
   const rangedCost = BODYPART_COST[RANGED_ATTACK];
   const healCost = BODYPART_COST[HEAL];
   const moveCost = BODYPART_COST[MOVE];
@@ -245,7 +247,7 @@ function remoteDefenderBody(room: Room): BodyPartConstant[] {
 function remoteWorkerBody(room: Room): BodyPartConstant[] {
   const tripletCost = BODYPART_COST[WORK] + BODYPART_COST[CARRY] + BODYPART_COST[MOVE];
   const maxTriplets = 10;
-  const tripletCount = Math.max(1, Math.min(maxTriplets, Math.floor(room.energyCapacityAvailable / tripletCost)));
+  const tripletCount = Math.max(1, Math.min(maxTriplets, Math.floor(creepEnergyCapacity(room) / tripletCost)));
   const parts: BodyPartConstant[] = [];
 
   for (let i = 0; i < tripletCount; i++) {
@@ -258,9 +260,10 @@ function remoteWorkerBody(room: Room): BodyPartConstant[] {
 function remoteMiningCarrierBody(room: Room): BodyPartConstant[] {
   // 满载走公路时，一个 MOVE 可带两个 CARRY。
   const maxCarry = Math.floor(MAX_BODY_SIZE * 2 / 3);
+  const capacity = creepEnergyCapacity(room);
   for (let carry = maxCarry; carry > 0; carry--) {
     const move = Math.ceil(carry / 2);
-    if (carry * BODYPART_COST[CARRY] + move * BODYPART_COST[MOVE] <= room.energyCapacityAvailable) {
+    if (carry * BODYPART_COST[CARRY] + move * BODYPART_COST[MOVE] <= capacity) {
       return [...Array<BodyPartConstant>(carry).fill(CARRY), ...Array<BodyPartConstant>(move).fill(MOVE)];
     }
   }
@@ -269,7 +272,7 @@ function remoteMiningCarrierBody(room: Room): BodyPartConstant[] {
 
 function remoteMiningReserverBody(room: Room): BodyPartConstant[] {
   const pairCost = BODYPART_COST[CLAIM] + BODYPART_COST[MOVE];
-  const maxPairs = Math.max(1, Math.min(3, Math.floor(room.energyCapacityAvailable / pairCost)));
+  const maxPairs = Math.max(1, Math.min(3, Math.floor(creepEnergyCapacity(room) / pairCost)));
   const parts: BodyPartConstant[] = [];
   for (let i = 0; i < maxPairs; i++) {
     parts.push(CLAIM, MOVE);
@@ -281,7 +284,7 @@ export const spawnProfiles: Record<RoleName, SpawnBodyGenerator> = {
   harvester: (room) => getHarvesterBody(room),
   mineralHarvester: twoToOneWorkMoveBody,
   miner: getLinkMinerBody,
-  carrier: (room) => buildStandardCarrierBody(room.energyCapacityAvailable),
+  carrier: (room) => buildStandardCarrierBody(creepEnergyCapacity(room)),
   worker: oneOneOneBody,
   upgrader: () => [...HUB_UPGRADER_BODY],
   hubUpgrader: () => [...HUB_UPGRADER_BODY],
@@ -301,7 +304,7 @@ export const spawnProfiles: Record<RoleName, SpawnBodyGenerator> = {
       const move = melee + ranged + heal;
       const cost = melee * BODYPART_COST[ATTACK] + ranged * BODYPART_COST[RANGED_ATTACK] +
         heal * BODYPART_COST[HEAL] + move * BODYPART_COST[MOVE];
-      if (cost <= room.energyCapacityAvailable) return [
+      if (cost <= creepEnergyCapacity(room)) return [
         ...Array(melee).fill(ATTACK), ...Array(ranged).fill(RANGED_ATTACK), ...Array(move).fill(MOVE), ...Array(heal).fill(HEAL),
       ];
     }
@@ -311,7 +314,7 @@ export const spawnProfiles: Record<RoleName, SpawnBodyGenerator> = {
   crossShardColonizerHarvester: () => [...COLONIZER_HARVESTER_BODY],
   crossShardColonizerWorker: oneOneOneBody,
   flagScout: () => [MOVE],
-  remoteCarrier: (room) => buildStandardCarrierBody(room.energyCapacityAvailable),
+  remoteCarrier: (room) => buildStandardCarrierBody(creepEnergyCapacity(room)),
   remoteMiningCarrier: remoteMiningCarrierBody,
   remoteMiningReserver: remoteMiningReserverBody,
   powerBankScout: powerBankScoutBody,

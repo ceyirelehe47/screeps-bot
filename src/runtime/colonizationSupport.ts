@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { createOutboundLifecycle } from "@/runtime/outboundMissionLifecycle";
 import { replaceSpawnQueue } from "@/runtime/spawnRequests";
 import { getCreepConfigService, getMemoryService, getTickContextService } from "@/runtime/runtimeServices";
@@ -171,7 +172,7 @@ export function runColonizationSupport(): void {
     const miningPrefix = `${sourceRoom}:colonizationSupport:${targetRoom}:harvester:`;
     const validMiningNames = new Set<string>();
     const handoffs = state.miningHandoffs ??= {};
-    const localCanSpawnFiveWork = (Game.rooms[targetRoom].energyCapacityAvailable ?? 0) >= 5 * BODYPART_COST[WORK] + 3 * BODYPART_COST[MOVE]
+    const localCanSpawnFiveWork = (creepEnergyCapacity(Game.rooms[targetRoom]) ?? 0) >= 5 * BODYPART_COST[WORK] + 3 * BODYPART_COST[MOVE]
       && service.getSpawnsByRoom(targetRoom).some(spawn => spawn.isActive());
     for (const source of service.getRoomContext(Game.rooms[targetRoom])!.getSources()) {
       const miningName = `${miningPrefix}${source.id}`;

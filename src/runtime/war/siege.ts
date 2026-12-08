@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { countCarrierCargo } from "@/runtime/carrierCargo";
 import { getActivePowerBankBoostLabIds, getAssignedPowerBankBoostLabId } from "@/runtime/powerBankBoostMemory";
 import { isDue } from "@/runtime/cadence";
@@ -45,7 +46,7 @@ export function shouldUseSiege(task: WarTask, room: Room | undefined): boolean {
   )
     return false;
   const home = Game.rooms[task.sourceRoom];
-  if (!home?.storage || home.energyCapacityAvailable < siegeBodyCapacity()) return false;
+  if (!home?.storage || creepEnergyCapacity(home) < siegeBodyCapacity()) return false;
   const reserved = getActivePowerBankBoostLabIds(task.sourceRoom, getLegacyWarBoostTaskId(task));
   if (home.find(FIND_MY_STRUCTURES).filter(s => s.structureType === STRUCTURE_LAB && !reserved.has(s.id)).length < 5) return false;
   const fortified = room
@@ -204,7 +205,7 @@ export function runSiegeCampaign(task: WarTask): void {
   const amounts = new Map<ResourceConstant, number>();
   const slots = members.map(({ job, name, unit, units, index, successor }) => {
     const spent = !!task.oneShot && store[name]?.spawnOnce?.queuedAt !== undefined;
-    const body = task.oneShot===false && task.siegeLaunched && room ? reinforcementBody(job,armorStock,room.energyCapacityAvailable) : SIEGE_BODIES[job];
+    const body = task.oneShot===false && task.siegeLaunched && room ? reinforcementBody(job,armorStock,creepEnergyCapacity(room)) : SIEGE_BODIES[job];
     for (const compound of SIEGE_BOOSTS[job]) {
       const count = unit && !successor
         ? units.reduce((n,c) => n + countBoostableParts(c.body, compound), 0)

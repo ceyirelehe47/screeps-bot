@@ -1,3 +1,4 @@
+import { skipSpawnRefill } from "@/runtime/spawnEnergy";
 import { executeTreasuryFencedTerminalCargo } from "@/runtime/treasuryTerminalCargo";
 import {
   getAvailablePickupEnergy,
@@ -65,6 +66,7 @@ export function getEnergyStoreTarget(creep: Creep, options: EnergyStoreTargetOpt
     const targetRoom = Game.rooms[roomName] || (creep.room.name === roomName ? creep.room : null);
     const myStructures = roomContext?.getMyStructures() || [];
     const powerCreepPolicy = getPowerCreepRoomEnergyPolicy(roomName);
+    const suppressSpawn = skipSpawnRefill(targetRoom) || powerCreepPolicy.suppressSpawnSupply;
 
     let bestSpawnOrExtension: AnyStoreStructure | null = null;
     let bestTower: AnyStoreStructure | null = null;
@@ -81,7 +83,7 @@ export function getEnergyStoreTarget(creep: Creep, options: EnergyStoreTargetOpt
       }
 
       if (structure.structureType === STRUCTURE_SPAWN || structure.structureType === STRUCTURE_EXTENSION) {
-        if (structure.structureType === STRUCTURE_SPAWN && powerCreepPolicy.suppressSpawnSupply) {
+        if (structure.structureType === STRUCTURE_SPAWN && suppressSpawn) {
           continue;
         }
         if (structure.structureType === STRUCTURE_EXTENSION && powerCreepPolicy.suppressExtensionSupply) {

@@ -196,7 +196,23 @@ describe("energyTargets", () => {
     expect(getEnergyStoreTarget(creep)).toBeNull();
   });
 
-  it("按技能动态跳过 Spawn，但 PC 未接管时保留 Extension 回退", () => {
+  it("没有 PC 时八级房只有 Spawn 缺能不触发搬运，缺能的 Extension 仍可选", () => {
+    const name = "W4N4";
+    const spawn = { id: "empty", structureType: STRUCTURE_SPAWN, pos: createPos(25,name), store: createStore(0,300) };
+    const extension = { id: "ext", structureType: STRUCTURE_EXTENSION, pos: createPos(20,name), store: createStore(200,200) };
+    const room = createRoom({ name, controller: { my:true,level:8 } as StructureController,
+      myStructures: [spawn,extension] as unknown as Structure[] });
+    room.energyCapacityAvailable = 12900;
+    Game.rooms[name] = room;
+    const creep = createCreep(room);
+    expect(getEnergyStoreTarget(creep)).toBeNull();
+    extension.store = createStore(0,200);
+    expect(getEnergyStoreTarget(creep)).toBe(extension);
+    room.energyCapacityAvailable = 300;
+    expect(getEnergyStoreTarget(creep)).toBe(spawn);
+  });
+
+  it("八级房有 PC 但未接管时保留 Extension 回退", () => {
     const roomName = "W2N2";
     const spawn = {
       id: "dynamic-spawn",
@@ -231,6 +247,7 @@ describe("energyTargets", () => {
       ],
     });
     Game.rooms[room.name] = room;
+    room.energyCapacityAvailable = 12_900;
     const powerCreep = {
       name: "not-hardcoded",
       memory: { homeRoom: room.name },
@@ -245,7 +262,7 @@ describe("energyTargets", () => {
     expect(getEnergyStoreTarget(createCreep(room))?.id).toBe(extension.id);
   });
 
-  it("PC 仅存活但没有补能意图时，carrier 继续补 Extension 和 Spawn", () => {
+  it("八级房 PC 未发补能意图时 carrier 只补 Extension，七级仍补 Spawn", () => {
     const roomName = "W3N3";
     const spawn = {
       id: "controlled-spawn",
@@ -287,6 +304,7 @@ describe("energyTargets", () => {
       ],
     });
     Game.rooms[room.name] = room;
+    room.energyCapacityAvailable = 12_900;
     const powerCreep = {
       name: "healthy-controller",
       memory: { homeRoom: room.name, lastControlTick: Game.time },
@@ -302,6 +320,9 @@ describe("energyTargets", () => {
 
     expect(getEnergyStoreTarget(createCreep(room))?.id).toBe(extension.id);
     extension.store = createStore(50, 50) as unknown as StructureExtension["store"];
+    expect(getEnergyStoreTarget(createCreep(room))?.id).toBe(storage.id);
+    Object.assign(room.controller!, { level: 7 });
+    room.energyCapacityAvailable = 5_600;
     expect(getEnergyStoreTarget(createCreep(room))?.id).toBe(spawn.id);
   });
 });

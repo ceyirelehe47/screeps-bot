@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { createTaskLifecycle } from "@/runtime/taskLifecycle";
 import { retireCreep } from "@/runtime/retirement";
 import { isDue } from "@/runtime/cadence";
@@ -25,7 +26,7 @@ function hasRescueProductionCapability(spawn: StructureSpawn): boolean {
     getBodyCost(spawnProfiles.colonizerHarvester(spawn.room)),
     getBodyCost([WORK, CARRY, MOVE]),
   );
-  return spawn.isActive() && spawn.room.energyCapacityAvailable >= minimumRequiredEnergyCapacity;
+  return spawn.isActive() && creepEnergyCapacity(spawn.room) >= minimumRequiredEnergyCapacity;
 }
 
 function ensureRescueStore(): Record<string, RescueTask> {

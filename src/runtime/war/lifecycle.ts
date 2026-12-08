@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { measureSampledCpuPhase } from "@/runtime/cpuPhaseProfiler";
 import { getSquadPolicy } from "./squadPolicy/index";
 import { getCreepConfigService, getMemoryService, getTickContextService } from "@/runtime/runtimeServices";
@@ -12,7 +13,7 @@ export function processScheduledTask(task: WarTask): void {
   const sleeping = task.status === "patrol_waiting" && Game.time < (task.patrolNextSweepAt ?? 0)
     || task.status === "staging" && !Game.rooms[task.targetRoom];
   const actors = getTaskConfigNames(task).flatMap(getLiveCreepsByConfig);
-  const key = `${actors.map(c => `${c.name}:${c.room.name}`).join("|")}:${getQueuedConfigs(task).join("|")}:${getTaskConfigNames(task).flatMap(name => getTickContextService().getSpawningByConfigName(name)).map(s => s.name).join("|")}:${Game.rooms[task.sourceRoom]?.energyCapacityAvailable}:${task.routeRooms?.join("|")}`;
+  const key = `${actors.map(c => `${c.name}:${c.room.name}`).join("|")}:${getQueuedConfigs(task).join("|")}:${getTaskConfigNames(task).flatMap(name => getTickContextService().getSpawningByConfigName(name)).map(s => s.name).join("|")}:${creepEnergyCapacity(Game.rooms[task.sourceRoom])}:${task.routeRooms?.join("|")}`;
   if (sleeping && task.scheduleKey === key && (task.nextCheckAt ?? 0) > Game.time) return;
   if (sleeping && task.scheduleKey !== key) task.scheduleKey = key;
   processTask(task);

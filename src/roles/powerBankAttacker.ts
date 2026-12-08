@@ -1,3 +1,4 @@
+import { assistPowerBankDefense } from "@/roles/powerBankHomeDefense";
 import { retireCreep } from "@/runtime/retirement";
 import {
   coordinatePowerBankPairMovement,
@@ -28,6 +29,7 @@ export const powerBankAttackerRole: RoleFactory = (targetRoomArg?: string, encod
       return false;
     }
 
+    if (assistPowerBankDefense(creep, task)) return false;
     const pair = resolvePowerBankPair(creep, task);
     if (!pair) return false;
 
@@ -51,6 +53,7 @@ export const powerBankAttackerRole: RoleFactory = (targetRoomArg?: string, encod
       return false;
     }
 
+    if (assistPowerBankDefense(creep, task)) return false;
     const pair = resolvePowerBankPair(creep, task);
     if (!pair) return false;
 

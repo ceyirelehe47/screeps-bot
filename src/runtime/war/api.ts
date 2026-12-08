@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { siegeBodyCapacity } from "./siegeRoster";
 import { sameArray } from "./store";
 import { getCreepConfigService, getMemoryService, getTickContextService } from "@/runtime/runtimeServices";
@@ -36,7 +37,7 @@ export function requestWarRoomClear(
   const routeRooms = options?.routeRooms ?? inheritedRoute ?? plan?.rooms;
   const room = Game.rooms[targetRoom];
   const identityChanged = npcAuto && room && classifyNpcWarTarget(room) === "other";
-  const decision = npcAuto && room && !identityChanged ? assessUnboostedNpc(room, routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, Game.rooms[sourceRoom]?.energyCapacityAvailable) : undefined;
+  const decision = npcAuto && room && !identityChanged ? assessUnboostedNpc(room, routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, creepEnergyCapacity(Game.rooms[sourceRoom])) : undefined;
   const needsT3 = !restarting && existing?.squad === "t3Duo" || decision && !decision.sufficient && decision.reason !== "entry_not_proven";
   const squad = options?.squad ?? (npcAuto ? needsT3 ? "t3Duo" : "towerDrainDuo" : existing?.squad);
   const changedSquad = !!existing && existing.squad !== squad;
@@ -99,7 +100,7 @@ export function startWarRoom(targetRoom: string, sourceRoom: string, options: St
   if (options.tactic && (options.tactic !== "t3TowerDrainDuo" || (options.squad !== undefined && options.squad !== "t3Duo"))) return "ERR_INVALID_ARGS:T3 tactic requires t3Duo";
 
   // 显式切换在释放旧队前先检查能否孵化，避免永久堵塞生产队列。
-  if (options.squad === "siege" && Game.rooms[sourceRoom]?.energyCapacityAvailable < siegeBodyCapacity()) {
+  if (options.squad === "siege" && creepEnergyCapacity(Game.rooms[sourceRoom]) < siegeBodyCapacity()) {
     return "ERR_INVALID_ARGS:siege source energy capacity";
   }
   const npcAuto = options.tactic === undefined && options.squad === undefined && options.boostTier === undefined && !!Game.rooms[targetRoom] && isNpcWarTarget(Game.rooms[targetRoom]);

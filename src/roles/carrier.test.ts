@@ -13,7 +13,7 @@ import { clearMarketSaleExposureReservationsForTest } from "@/runtime/marketSale
 import { clearLocalCarrierDestinationCapacityForTest } from "@/runtime/localCarrierDestinationCapacity";
 import { TREASURY_T1_RUN_ID, treasuryT1WorkKey } from "@/runtime/treasuryTaskCommitmentBridge";
 import { initializeTreasuryCoreStore } from "@/runtime/treasury/kernel/store";
-import { MockPos } from "@mock/powerBank";
+import { createMockStore, MockPos } from "@mock/powerBank";
 import { setupRoomPositionGlobal } from "@mock/movement";
 
 function installDrainedT1Fixture(): void {
@@ -516,6 +516,26 @@ describe("carrierRole mineral hauling", () => {
   });
 
   beforeEach(resetCarrierFixture);
+
+  it("升至八级后丢弃旧的 Spawn 配送计划，同帧改补 Extension", () => {
+    const room = createRoom("W130N4", { level: 8 });
+    room.energyCapacityAvailable = 12900;
+    const spawn = { id: "stale", room, structureType: STRUCTURE_SPAWN, pos: new MockPos(10,10,room.name),
+      store: createMockStore({},300) } as unknown as StructureSpawn;
+    const extension = { id: "new", room, structureType: STRUCTURE_EXTENSION, pos: new MockPos(11,10,room.name),
+      store: createMockStore({},200) } as unknown as StructureExtension;
+    const creep = createCreep(room);
+    Object.assign(creep, { store: createMockStore({ [RESOURCE_ENERGY]: 100 },800), pos: new MockPos(10,11,room.name) });
+    Game.creeps[creep.name] = creep;
+    installCarrierTaskTestObjects([spawn, extension]);
+    Object.assign(ensureCreepAssignmentState(creep.name), {
+      carrierPlanMode: "deliver", carrierPlanTargetId: spawn.id, carrierPlanTargetKind: "structure",
+    });
+    getEnergyStoreTarget.mockReturnValueOnce(extension);
+    carrierRole().target(creep);
+    expect(creep.transfer).toHaveBeenCalledWith(extension, RESOURCE_ENERGY);
+    expect(ensureCreepAssignmentState(creep.name).carrierPlanTargetId).not.toBe(spawn.id);
+  });
 
   it("优先清空接收 link，实际 Store 次帧到货后归仓，同 tick 不重复领取", () => {
     useActualEnergyPickupReservationsForTest();

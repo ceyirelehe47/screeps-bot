@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { authorizeReplacement } from "./campaign";
 import { retireCreep } from "@/runtime/retirement";
 import { cancelSpawning } from "./spawnIndex";
@@ -136,7 +137,7 @@ export function runSharedWarSquads(store: Record<string, WarTask>): Set<WarTask>
           room.find(FIND_HOSTILE_CREEPS).some(c => c.body?.some(part =>
             part.hits > 0 && (part.type === ATTACK || part.type === RANGED_ATTACK || part.type === HEAL))) ||
           room.find(FIND_HOSTILE_POWER_CREEPS).length > 0);
-        const decision = assessUnboostedNpc(room, task.routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, Game.rooms[task.sourceRoom]?.energyCapacityAvailable);
+        const decision = assessUnboostedNpc(room, task.routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, creepEnergyCapacity(Game.rooms[task.sourceRoom]));
         if (decision.sufficient && !fighting) {
           // 无威胁时仍优先无强化。
           retireSharedCombat(task);
@@ -199,7 +200,7 @@ export function runSharedWarSquads(store: Record<string, WarTask>): Set<WarTask>
         retireSharedCombat(task);
       }
       if (!task.activeGeneration && room && isNpcWarTarget(room)) {
-        const decision = assessUnboostedNpc(room, task.routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, Game.rooms[task.sourceRoom]?.energyCapacityAvailable);
+        const decision = assessUnboostedNpc(room, task.routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, creepEnergyCapacity(Game.rooms[task.sourceRoom]));
         if (decision.reason === "entry_not_proven") { task.failReason = "npc_entry_not_proven"; continue; }
         task.squad = decision.sufficient ? "towerDrainDuo" : "t3Duo";
         task.boostTier = decision.sufficient ? undefined : "t3";

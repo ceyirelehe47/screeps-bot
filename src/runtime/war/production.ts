@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { authorizeReplacement, observeGeneration } from "./campaign";
 import { hasAcceptedSpawn, replaceSpawnQueue } from "@/runtime/spawnRequests";
 import { getCreepConfigService, getTickContextService } from "@/runtime/runtimeServices";
@@ -244,9 +245,9 @@ export function getCombatConfigName(task: WarTask, role: WarRole, index: number)
 }
 
 export function getControllerAttackBody(sourceRoomName: string): BodyPartConstant[] {
-  const roomCapacity = Game.rooms[sourceRoomName]?.energyCapacityAvailable ?? 0;
+  const roomCapacity = creepEnergyCapacity(Game.rooms[sourceRoomName]) ?? 0;
   const spawnCapacity = getSpawnsForRoom(sourceRoomName).reduce(
-    (maximum, spawn) => Math.max(maximum, spawn.room.energyCapacityAvailable ?? 0),
+    (maximum, spawn) => Math.max(maximum, creepEnergyCapacity(spawn.room) ?? 0),
     0,
   );
   const energyCapacity = Math.max(roomCapacity, spawnCapacity);

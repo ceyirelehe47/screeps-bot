@@ -563,7 +563,7 @@ describe("towerDrainDuo 战争控制", () => {
     Memory.creeps = {};
     const source = createSourceRoom();
     source.energyAvailable = 7500;
-    source.energyCapacityAvailable = 7500;
+    source.energyCapacityAvailable = 7500 + 900; // 八级房中可持续补满的 Extension 预算为 7500。
     Game.rooms = { E1N57: source };
     Game.spawns = { Spawn1: createSpawn(source) };
     Game.creeps = {};
@@ -715,6 +715,15 @@ describe("towerDrainDuo 战争控制", () => {
     expect(task.clearSince).toBe(Game.time);
     nextTick(); runWarControl();
     expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it("八级房原生容量恰好 7500 仍不足以持续生产 7500 成本的队员", () => {
+    Game.rooms.E1N57.energyCapacityAvailable = 7500;
+    startDrain();
+    runWarControl();
+    expect(Memory.data!.war!.E3N57.failReason).toBe("npc_source_capacity_insufficient");
+    expect(Memory.data!.war!.E3N57.activeGeneration).toBeUndefined();
+    expect(Game.spawns.Spawn1.memory.spawnList).toEqual([]);
   });
 
   it("Spawn 接受成员的同一 tick 再调度，不能判定该成员损失", () => {
@@ -904,7 +913,7 @@ describe("towerDrainDuo 战争控制", () => {
   it("源房装不下无强化身体时使用可孵化T3；两种都不足时等待而不预约实验室", () => {
     const room = createTargetRoom(); room.controller!.owner = { username: "Invader" };
     Game.rooms[room.name] = room;
-    Game.rooms.E1N57.energyCapacityAvailable = 6000;
+    Game.rooms.E1N57.energyCapacityAvailable = 6000 + 900;
     startWarRoom(room.name, "E1N57", { oneShot: false });
     expect(Memory.data!.war![room.name]).toMatchObject({ squad: "t3Duo", squadDecision: "source_cannot_spawn_unboosted_body" });
     Game.rooms.E1N57.energyCapacityAvailable = 2300;
@@ -921,7 +930,7 @@ describe("towerDrainDuo 战争控制", () => {
     startWarRoom(room.name, "E1N57", { oneShot: false });
     runWarControl();
     startWarRoom("E4N57", "E1N57", { squad: "t3Duo", oneShot: false });
-    Game.rooms.E1N57.energyCapacityAvailable = 6000;
+    Game.rooms.E1N57.energyCapacityAvailable = 6000 + 900;
     Game.time += 100; resetRuntimeServices(); runWarControl();
     expect(Memory.data!.war![room.name].squad).toBe("t3Duo");
     expect(Memory.data!.war![room.name].activeGeneration).toBeUndefined();

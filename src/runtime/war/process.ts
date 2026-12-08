@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { runSiegeCampaign, shouldUseSiege } from "./siege";
 import { OBSERVATION_REQUEST_TTL, requestCombatObservation } from "@/runtime/powerBankObserver";
 import { getSquadPolicy } from "./squadPolicy";
@@ -32,7 +33,7 @@ function canDispatch(task: WarTask): boolean {
     const room = Game.rooms[task.targetRoom];
     if (!room) { task.failReason = "npc_policy_awaiting_vision"; return false; }
     if (classifyNpcWarTarget(room) === "other") { task.failReason = "npc_identity_changed"; return false; }
-    const decision = assessUnboostedNpc(room, task.routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, Game.rooms[task.sourceRoom]?.energyCapacityAvailable);
+    const decision = assessUnboostedNpc(room, task.routeRooms, TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY, creepEnergyCapacity(Game.rooms[task.sourceRoom]));
     task.squadAssessedAt = Game.time;
     task.squadDecision = decision.reason;
     if (decision.reason === "entry_not_proven") { task.failReason = "npc_entry_not_proven"; return false; }
@@ -45,7 +46,7 @@ function canDispatch(task: WarTask): boolean {
     if (task.failReason?.startsWith("npc_")) delete task.failReason;
   }
   if (task.npcAuto || task.squad === "towerDrainDuo" || task.squad === "t3Duo" || task.tactic === "t3TowerDrainDuo") {
-    const capacity = Game.rooms[task.sourceRoom]?.energyCapacityAvailable;
+    const capacity = creepEnergyCapacity(Game.rooms[task.sourceRoom]);
     const bodies = getSquadPolicy(task).parallel ? [TOWER_DRAIN_ATTACKER_BODY, TOWER_DRAIN_HEALER_BODY] : [T3_ATTACKER_BODY, T3_HEALER_BODY];
     if (capacity !== undefined && bodies.some(body => body.reduce((sum, part) => sum + BODYPART_COST[part], 0) > capacity)) {
       task.failReason = "npc_source_capacity_insufficient";

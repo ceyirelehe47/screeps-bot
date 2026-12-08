@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { orderOutboundWork, outboundRetryDue } from "@/runtime/outboundMissionLifecycle";
 import { retireCreep } from "@/runtime/retirement";
 import { isDue } from "@/runtime/cadence";
@@ -745,7 +746,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       continue;
     }
 
-    const tierResult = selectBodyTier(room.energyCapacityAvailable);
+    const tierResult = selectBodyTier(creepEnergyCapacity(room));
     if (!tierResult) {
       rejectionReasons.push(`${room.name}:insufficient_energy_capacity`);
       continue;
@@ -790,7 +791,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
     }
 
     const distance = Math.max(0, routeRooms.length - 1);
-    const haulerCapacity = getPowerBankHaulerCapacity(room.energyCapacityAvailable);
+    const haulerCapacity = getPowerBankHaulerCapacity(creepEnergyCapacity(room));
     const returnTarget = getStructurePowerHeadroom(room.terminal) > 0
       ? room.terminal
       : getStructurePowerHeadroom(room.storage) > 0
@@ -866,7 +867,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       haulerReturnTravelTicks: Math.max(...measurements.map((value) => value.haulerReturnTravelTicks)),
     };
     const viability = assessViability({
-      energyCapacity: room.energyCapacityAvailable,
+      energyCapacity: creepEnergyCapacity(room),
       bankHits: task.hits,
       bankPower: task.power,
       ticksToDecay: Math.max(0, (task.bankExpiresAt ?? (Game.time + task.ticksToDecay)) - Game.time),
@@ -907,7 +908,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       roomName: room.name,
       tier,
       profile,
-      energyCapacity: room.energyCapacityAvailable,
+      energyCapacity: creepEnergyCapacity(room),
       distance,
       estimate,
       ...travel,
@@ -1020,7 +1021,7 @@ function shouldSpawnHaulers(task: PowerBankHarvestTask, bank: StructurePowerBank
   if (task.attackStartedTick === undefined) return false;
 
   const sourceRoom = Game.rooms[task.sourceRoom];
-  const energyCapacity = sourceRoom?.energyCapacityAvailable ?? 0;
+  const energyCapacity = creepEnergyCapacity(sourceRoom) ?? 0;
   const spawnTime = estimateHaulerBatchSpawnTicks(task, energyCapacity);
   const travelTime = estimateOneWayRoomTravelTicks(task);
   const remainingAttackTicks = estimateRemainingAttackTicks(bank, attacker, healer);
@@ -1079,7 +1080,7 @@ function getRequiredHaulerCount(task: PowerBankHarvestTask): number {
   if (task.haulerCount !== undefined) return task.haulerCount;
 
   const room = Game.rooms[task.sourceRoom];
-  const energyCapacity = room?.energyCapacityAvailable ?? 0;
+  const energyCapacity = creepEnergyCapacity(room) ?? 0;
   const haulerCapacity = getPowerBankHaulerCapacity(energyCapacity);
   return Math.max(1, Math.ceil(task.power / haulerCapacity));
 }
@@ -1418,11 +1419,27 @@ function handleBoostApplyResult(
   return true;
 }
 
-function processBoosting(task: PowerBankHarvestTask): void {
-  if (isDefenseMode(task.sourceRoom)) {
-    transitionToTerminal(task, "aborted", "defense_mode");
-    return;
+/** 防御时仍由出生准入阻止新远征。已投入的本代成员等待解警，阶段与 Bank 期限照常结算。 */
+function holdCommittedPairDuringDefense(task: PowerBankHarvestTask): boolean {
+  if (!isDefenseMode(task.sourceRoom)) {
+    if (task.blocker === "source_defense_pause") {
+      delete task.blocker;
+      delete task.nextAttemptAt;
+    }
+    return false;
   }
+  const index = getActiveCombatIndex(task);
+  const committed = (["attacker", "healer"] as const).some(role =>
+    !!getCombatCreep(task, role, index) ||
+    getTickContextService().getSpawningByConfigName(getCombatConfigName(task, role, index))
+      .some(spawning => spawning.spawn?.room.name === task.sourceRoom));
+  if (committed) setPowerBankBlocker(task, "source_defense_pause", 1);
+  else transitionToTerminal(task, "aborted", "defense_mode");
+  return true;
+}
+
+function processBoosting(task: PowerBankHarvestTask): void {
+  if (holdCommittedPairDuringDefense(task)) return;
 
   const activeIndex = getActiveCombatIndex(task);
   const attacker = getCombatCreep(task, "attacker", activeIndex);
@@ -1553,10 +1570,7 @@ function canRestoreCombatPair(task: PowerBankHarvestTask, index: number): boolea
 }
 
 function processRenewing(task: PowerBankHarvestTask): void {
-  if (isDefenseMode(task.sourceRoom)) {
-    transitionToTerminal(task, "aborted", "defense_mode");
-    return;
-  }
+  if (holdCommittedPairDuringDefense(task)) return;
 
   const boostResult = refreshPowerBankBoostPrep(task, getPrimaryBoostOwner(task));
   if (boostResult.status === "failed") {
@@ -1604,11 +1618,6 @@ function processRenewing(task: PowerBankHarvestTask): void {
 }
 
 function processTravelling(task: PowerBankHarvestTask): void {
-  if (isDefenseMode(task.sourceRoom)) {
-    transitionToTerminal(task, "aborted", "defense_mode");
-    return;
-  }
-
   if (!task.attackerId || !task.healerId) {
     task.combatReady = false;
     transitionTask(task, POWER_BANK_STATUS.RENEWING);
@@ -1628,6 +1637,15 @@ function processTravelling(task: PowerBankHarvestTask): void {
     return;
   }
 
+  // 已经离开母房的队伍继续原路线。仍有成员在母房时由角色负责就地协防。
+  if ((attacker.room.name === task.sourceRoom || healer.room.name === task.sourceRoom) && isDefenseMode(task.sourceRoom)) {
+    setPowerBankBlocker(task, "source_defense_pause", 1);
+    return;
+  }
+  if (task.blocker === "source_defense_pause") {
+    delete task.blocker;
+    delete task.nextAttemptAt;
+  }
   clearBoostMovementState(attacker, task.id);
   clearBoostMovementState(healer, task.id);
 
@@ -2280,7 +2298,7 @@ function processTaskImpl(task: PowerBankHarvestTask): void {
     return;
   }
 
-  const capacity = Game.rooms[task.sourceRoom]?.energyCapacityAvailable;
+  const capacity = creepEnergyCapacity(Game.rooms[task.sourceRoom]);
   if (task.status === POWER_BANK_STATUS.SPAWNING && capacity !== undefined && getTaskConfigNames(task).some(name => {
     const config = getCreepConfigService().get(name);
     return config && config.roomName === task.sourceRoom && fixedBodyExceedsCapacity(config, capacity) &&

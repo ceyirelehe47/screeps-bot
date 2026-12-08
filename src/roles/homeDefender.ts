@@ -7,7 +7,7 @@ import { getPlayerHostiles } from "@/runtime/defenseMode";
 import { chooseBoundaryBurstEngagement, chooseInsideBurstTarget } from "@/runtime/hostilePriorities";
 import { createSafeZoneCostCallback, getBoundaryRamparts } from "@/runtime/safeZoneHelpers";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
-import type { RoleFactory } from "@/types/system";
+import type { RoleFactory, RoleLifecycle } from "@/types/system";
 
 const boostIntentTicks = new WeakMap<StructureLab, number>();
 
@@ -60,7 +60,14 @@ function chooseAdjacentAttackTarget(creep: Creep, hostiles: Creep[]): Creep | nu
   return chooseInsideBurstTarget(adjacentHostiles);
 }
 
-export const homeDefenderRole: RoleFactory = (roomName: string, slot?: string) => ({
+export const homeDefenderRole: RoleFactory = (roomName: string, slot?: string) => defender(roomName, slot, true);
+
+/** 借用房内拦截与站位，不占用专职守军的 Boost Lab 和防线名额。 */
+export function assistHomeDefense(creep: Creep): void {
+  defender(creep.room.name, undefined, false).target(creep);
+}
+
+const defender = (roomName: string, slot: string | undefined, allowBoost: boolean): RoleLifecycle => ({
   target: (creep): boolean => {
     if (creep.room.name !== roomName) {
       moveToTargetRoom(creep, roomName);
@@ -77,7 +84,7 @@ export const homeDefenderRole: RoleFactory = (roomName: string, slot?: string) =
       measureCreepIntent(() => creep.attack(focus));
       return false;
     }
-    const boostLabId = Memory.cfg?.homeDefense?.rooms?.[roomName]?.boostLabId;
+    const boostLabId = allowBoost ? Memory.cfg?.homeDefense?.rooms?.[roomName]?.boostLabId : undefined;
     const lab = boostLabId ? Game.getObjectById(boostLabId as Id<StructureLab>) : null;
     if (lab?.my && lab.room.name === roomName && boostIntentTicks.get(lab) !== Game.time && !allHostiles.some(h => safeZone.has(h.pos.x * 50 + h.pos.y))) {
       const unboosted = creep.body.filter(part => part.type === ATTACK && !part.boost && part.hits > 0).length;

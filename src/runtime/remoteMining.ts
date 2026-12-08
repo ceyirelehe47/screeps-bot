@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { runIsolatedRoomOperation } from "@/runtime/runtimeIsolation";
 import { createOutboundLifecycle, orderOutboundWork } from "@/runtime/outboundMissionLifecycle";
 import { earlyRemoteMiningEnabled } from "@/runtime/openingRemoteEconomy";
@@ -318,7 +319,7 @@ function hasActiveInvaderCoreInvulnerability(core: StructureInvaderCore): boolea
 
 function hasInvaderCoreClearanceCapacity(task: RemoteMiningTask): boolean {
   const sourceRoom = Game.rooms[task.sourceRoom];
-  return !!sourceRoom && sourceRoom.energyCapacityAvailable >= REMOTE_INVADER_CORE_MIN_SOURCE_CAPACITY;
+  return !!sourceRoom && creepEnergyCapacity(sourceRoom) >= REMOTE_INVADER_CORE_MIN_SOURCE_CAPACITY;
 }
 
 function hasNpcInvaderCreep(room: Room): boolean {
@@ -1208,7 +1209,7 @@ function upsertHarvesterConfigs(task: RemoteMiningTask): void {
   const creepConfigs = getCreepConfigService();
   const home = Game.rooms[task.sourceRoom];
   // 常规跨房矿工要 750 能量；小房按实际容量出采矿体，避免它卡住整个出生队列。
-  const body = home && home.energyCapacityAvailable < 5 * (BODYPART_COST[WORK] + BODYPART_COST[MOVE])
+  const body = home && creepEnergyCapacity(home) < 5 * (BODYPART_COST[WORK] + BODYPART_COST[MOVE])
     ? getHarvesterBody(home) : undefined;
   for (const sourceId of task.sourceIds) {
     const configName = getRemoteMiningHarvesterConfigName(
@@ -1246,7 +1247,7 @@ function upsertReserverConfig(task: RemoteMiningTask, config: RemoteMiningConfig
   const creepConfigs = getCreepConfigService();
   const myUsername = getMyUsername();
 
-  if ((Game.rooms[task.sourceRoom]?.energyCapacityAvailable ?? 0) < 1300) {
+  if ((creepEnergyCapacity(Game.rooms[task.sourceRoom]) ?? 0) < 1300) {
     removeReserverConfig(task.sourceRoom, task.targetRoom); return;
   }
   const visibleTarget = Game.rooms[task.targetRoom];

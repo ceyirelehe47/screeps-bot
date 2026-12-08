@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { readSpawnQueue, replaceSpawnQueue, requestSpawn, consumeSpawnRequest, recordAcceptedSpawn, hasSpawnAcceptedIntent, rejectSpawnRequest } from "@/runtime/spawnRequests";
 import { isRoomInReserveMode } from "@/runtime/roomReserve";
 import { fixedBodyExceedsCapacity, getSpawnAdmission } from "@/runtime/outboundMissionPolicy";
@@ -203,7 +204,7 @@ function isSpawnableEmergencyCarrierConfig(spawn: StructureSpawn, configName: st
     const partCost = BODYPART_COST[part];
     return typeof partCost === "number" && Number.isFinite(partCost) ? sum + partCost : Number.NaN;
   }, 0);
-  return Number.isFinite(bodyCost) && bodyCost <= spawn.room.energyCapacityAvailable;
+  return Number.isFinite(bodyCost) && bodyCost <= creepEnergyCapacity(spawn.room);
 }
 
 function hasWaitingEmergencyCarrierOnAnotherSpawn(spawn: StructureSpawn): boolean {
@@ -234,7 +235,7 @@ function hasWaitingWarSpawn(spawn: StructureSpawn): boolean {
 
       const bodyCost = chooseBody(candidate, configName)
         .reduce((sum, part) => sum + BODYPART_COST[part], 0);
-      return bodyCost <= candidate.room.energyAvailable;
+      return bodyCost <= candidate.room.energyAvailable && bodyCost <= creepEnergyCapacity(candidate.room);
     });
   });
 }
@@ -290,10 +291,11 @@ export function mountSpawn(): void {
         !canExecuteSpawnRequest(configName, config)) return false;
 
     const body = chooseBody(this, configName);
-    if (body.reduce((sum, part) => sum + BODYPART_COST[part], 0) > this.room.energyCapacityAvailable) {
+    const bodyCost = body.reduce((sum, part) => sum + BODYPART_COST[part], 0);
+    if (bodyCost > creepEnergyCapacity(this.room)) {
       this.memory._lastSpawnFail = { tick: Game.time, spawnName: this.name, configName, role: config.role,
-        code: ERR_NOT_ENOUGH_ENERGY, bodyCost: body.reduce((sum, part) => sum + BODYPART_COST[part], 0),
-        bodyParts: body.length, roomEnergyAvailable: this.room.energyAvailable, roomEnergyCapacityAvailable: this.room.energyCapacityAvailable };
+        code: ERR_NOT_ENOUGH_ENERGY, bodyCost,
+        bodyParts: body.length, roomEnergyAvailable: this.room.energyAvailable, roomEnergyCapacityAvailable: creepEnergyCapacity(this.room) };
       return true;
     }
     const name = chooseCreepName(this, config);
@@ -327,10 +329,10 @@ export function mountSpawn(): void {
         configName,
         role: config.role,
         code,
-        bodyCost: body.reduce((sum, part) => sum + BODYPART_COST[part], 0),
+        bodyCost,
         bodyParts: body.length,
         roomEnergyAvailable: this.room.energyAvailable,
-        roomEnergyCapacityAvailable: this.room.energyCapacityAvailable,
+        roomEnergyCapacityAvailable: creepEnergyCapacity(this.room),
       };
     }
 
@@ -355,14 +357,14 @@ export function mountSpawn(): void {
     while (readSpawnQueue(this).length) {
       const queue = readSpawnQueue(this);
       const config = getCreepConfigService().get(queue[0]);
-      const exceedsCapacity = !!config && fixedBodyExceedsCapacity(config, this.room.energyCapacityAvailable);
+      const exceedsCapacity = !!config && fixedBodyExceedsCapacity(config, creepEnergyCapacity(this.room));
       const admission = config && getSpawnAdmission(queue[0], config, this.room.name);
       if (config && !exceedsCapacity && admission?.allowed) break;
       if (config && exceedsCapacity) {
         this.memory._lastSpawnFail = { tick: Game.time, spawnName: this.name, configName: queue[0], role: config.role,
           code: ERR_NOT_ENOUGH_ENERGY, bodyCost: (config.body ?? []).reduce((sum, part) => sum + BODYPART_COST[part], 0),
           bodyParts: config.body?.length ?? 0, roomEnergyAvailable: this.room.energyAvailable,
-          roomEnergyCapacityAvailable: this.room.energyCapacityAvailable };
+          roomEnergyCapacityAvailable: creepEnergyCapacity(this.room) };
       }
       const reason = !config ? "missing_config" : exceedsCapacity ? "body_capacity" :
         admission?.allowed === false ? admission.reason : "missing_config";
@@ -372,7 +374,7 @@ export function mountSpawn(): void {
     const waiting = readSpawnQueue(this);
     const readyIndex = waiting.findIndex(name => {
       const config = getCreepConfigService().get(name);
-      return !!config && !fixedBodyExceedsCapacity(config, this.room.energyCapacityAvailable) &&
+      return !!config && !fixedBodyExceedsCapacity(config, creepEnergyCapacity(this.room)) &&
         getSpawnAdmission(name, config, this.room.name).allowed && canExecuteSpawnRequest(name, config);
     });
     if (readyIndex < 0) return;

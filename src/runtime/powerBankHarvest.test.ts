@@ -486,6 +486,32 @@ describe("powerBankHarvest", () => {
     expect(Object.keys(Memory.data!.creepConfigs!).filter(n => n.includes(":hauler:"))).toHaveLength(1);
   });
 
+  it("母房告警只暂停还在本房的搭档，解警后恢复，已到 Bank 的队伍不被召回", () => {
+    setupSourceRoom(); setupTargetRoom();
+    const taskId = "pb-alert-travel";
+    const { attacker, healer } = setupOwnedCombatPair({ taskId, roomName: SOURCE_ROOM, ticksToLive: 1450 });
+    mockObjects(attacker, healer);
+    const task = makeTask({ id: taskId, status: POWER_BANK_STATUS.TRAVELLING, sourceRoom: SOURCE_ROOM,
+      attackerId: attacker.id, healerId: healer.id, activeGeneration: 0, activeIndex: 0, combatReady: true, tier: 8 });
+    addTask(task);
+    const defense = jest.spyOn(require("@/runtime/defenseMode"),"isDefenseMode").mockReturnValue(true);
+    runPowerBankHarvest();
+    expect(task).toMatchObject({status:"travelling",blocker:"source_defense_pause"});
+    defense.mockReturnValue(false); Game.time++;
+    runPowerBankHarvest();
+    expect(task.blocker).toBeUndefined();
+    expect(task.status).toBe("travelling");
+    for (const c of [attacker,healer]) {
+      c.room = Game.rooms[TARGET_ROOM];
+      c.pos = new MockPos(c.pos.x,c.pos.y,TARGET_ROOM) as unknown as RoomPosition;
+    }
+    defense.mockReturnValue(true); Game.time++;
+    runPowerBankHarvest();
+    expect(task.status).toBe("attacking");
+    expect(attacker.memory._recycleToRoom).toBeUndefined();
+    expect(healer.memory._recycleToRoom).toBeUndefined();
+  });
+
   it("旧在途队伍的剩余寿命已经不足一队击破时撤回回收，不生增援或运输者", () => {
     setupSourceRoom(); setupTargetRoom();
     const taskId = "pb-old-travel-ttl";
@@ -1027,6 +1053,65 @@ describe("powerBankHarvest", () => {
     expect(getTask("pb-taskid-test")?.status).toBe(POWER_BANK_STATUS.TRAVELLING);
     expect((attacker.memory as PowerBankTestMemory).taskId).toBe("pb-taskid-test");
     expect((healer.memory as PowerBankTestMemory).taskId).toBe("pb-taskid-test");
+  });
+
+  it("一人尚在孵化时母房短暂防御，保留本代并在解警后继续准备搭档", () => {
+    setupSourceRoom();
+    const task = makeTask({ status: POWER_BANK_STATUS.SPAWNING, sourceRoom: SOURCE_ROOM, tier: 8 });
+    addTask(task);
+    const defense = jest.spyOn(require("@/runtime/defenseMode"), "isDefenseMode").mockReturnValue(false);
+    runPowerBankHarvest();
+    expect(task.status).toBe(POWER_BANK_STATUS.RENEWING);
+    const { attacker, healer } = setupOwnedCombatPair({ taskId: task.id, roomName: SOURCE_ROOM });
+    delete Game.creeps[healer.name];
+    Object.assign(attacker, { spawning: true });
+    delete (attacker.memory as PowerBankTestMemory).taskId;
+    const configName = attacker.memory.configName!;
+    const deadline = task.bankExpiresAt;
+    defense.mockReturnValue(true);
+    for (let i = 0; i < 6; i++) {
+      Game.time++;
+      runPowerBankHarvest();
+      expect(getTask(task.id)).toMatchObject({ status: "renewing", blocker: "source_defense_pause", bankExpiresAt: deadline });
+      expect(attacker.memory).toMatchObject({ configName, taskId: task.id });
+      expect(attacker.memory._recycleToRoom).toBeUndefined();
+      expect(getCreepConfigService().get(healer.memory.configName!)?.taskId).toBe(task.id);
+    }
+    Game.time++;
+    defense.mockReturnValue(false);
+    Object.assign(attacker, { spawning:false, ticksToLive:1499 });
+    Game.creeps[healer.name] = healer;
+    runPowerBankHarvest();
+    expect(task.status).toBe(POWER_BANK_STATUS.BOOSTING);
+    expect(task.blocker).toBeUndefined();
+    expect(attacker.memory.configName).toBe(configName);
+  });
+
+  it("防御暂停不延长 Bank 寿命，也不继续消耗强化材料", () => {
+    setupSourceRoom();
+    const task = makeTask({ status: POWER_BANK_STATUS.BOOSTING, sourceRoom: SOURCE_ROOM, tier: 8,
+      bankExpiresAt: Game.time + 2 });
+    addTask(task);
+    const pair = setupOwnedCombatPair({ taskId: task.id, roomName: SOURCE_ROOM });
+    jest.spyOn(require("@/runtime/defenseMode"), "isDefenseMode").mockReturnValue(true);
+    const prepare = mockPrepareBoosts("ready");
+    runPowerBankHarvest();
+    expect(task.blocker).toBe("source_defense_pause");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(pair.healer.memory._recycleToRoom).toBeUndefined();
+    Game.time += 2;
+    runPowerBankHarvest();
+    expect(task).toMatchObject({ status: "failed", failReason: "bank_expired" });
+  });
+
+  it("不把别的世代误判为已投入的当前队伍", () => {
+    setupSourceRoom();
+    const task = makeTask({ status: POWER_BANK_STATUS.RENEWING, sourceRoom: SOURCE_ROOM, tier: 8 });
+    addTask(task);
+    setupOwnedCombatPair({ taskId: task.id, roomName: SOURCE_ROOM, generation: 1 });
+    jest.spyOn(require("@/runtime/defenseMode"), "isDefenseMode").mockReturnValue(true);
+    runPowerBankHarvest();
+    expect(task).toMatchObject({ status: "aborted", failReason: "defense_mode" });
   });
 
   it("defense 模式原子中止 boost 与源房 fail-closed 选择覆盖同一合同面", () => {

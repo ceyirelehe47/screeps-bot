@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { collectResourceControlSnapshots, getResourceControlDonorAvailable } from "@/runtime/resourceControlReadModel";
 import { isDue } from "@/runtime/cadence";
 import { resolveMarketCreditReserve, getAvailableMarketCredits } from "@/runtime/marketActionArbiter";
@@ -91,7 +92,7 @@ export function shouldBoostDefender(room: Room, hostiles: Creep[]): boolean {
 
   // Mirror homeDefenderBody: ATTACK+MOVE pairs, capped at 25
   const unitCost = BODYPART_COST[ATTACK] + BODYPART_COST[MOVE];
-  const attackParts = Math.min(25, Math.floor(room.energyCapacityAvailable / unitCost));
+  const attackParts = Math.min(25, Math.floor(creepEnergyCapacity(room) / unitCost));
   const rawAttack = attackParts * ATTACK_POWER;
 
   for (const hostile of hostiles) {
@@ -237,7 +238,7 @@ export function syncBoostLabTask(room: Room): void {
   // Step 2: supply lab from storage
   if (storage) {
     const unitCost = BODYPART_COST[ATTACK] + BODYPART_COST[MOVE];
-    const attackParts = Math.min(25, Math.floor(room.energyCapacityAvailable / unitCost));
+    const attackParts = Math.min(25, Math.floor(creepEnergyCapacity(room) / unitCost));
     const needed = attackParts * LAB_BOOST_MINERAL;
     const labHas = lab.store.getUsedCapacity(DEFENSE_BOOST_COMPOUND);
     const missing = Math.max(0, needed - labHas);
@@ -268,7 +269,7 @@ export function syncBoostLabTask(room: Room): void {
     }
   }
 
-  const attackParts = Math.min(25, Math.floor(room.energyCapacityAvailable / (BODYPART_COST[ATTACK] + BODYPART_COST[MOVE])));
+  const attackParts = Math.min(25, Math.floor(creepEnergyCapacity(room) / (BODYPART_COST[ATTACK] + BODYPART_COST[MOVE])));
   const energyMissing = Math.max(0, attackParts * LAB_BOOST_ENERGY - lab.store.getUsedCapacity(RESOURCE_ENERGY));
   const sourceEnergy = (source: StructureStorage | StructureTerminal): number => source === terminal
     ? getTerminalAmountOutsideMarketSaleExposure(source as StructureTerminal, RESOURCE_ENERGY, room.name)

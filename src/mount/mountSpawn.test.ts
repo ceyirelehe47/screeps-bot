@@ -50,6 +50,22 @@ describe("mountSpawn", () => {
     Game.spawns = {};
   });
 
+  it("八级满房跳过 12350 的旧队首并立即允许 12000 的请求", () => {
+    const room = { name: "W1N1", controller: { level:8,my:true }, energyAvailable: 12900, energyCapacityAvailable: 12900 } as Room;
+    const old = "W1N1:worker:old", next = "W1N1:worker:next";
+    const body = (pairs: number) => [...Array(pairs).fill(CLAIM),...Array(pairs).fill(MOVE)];
+    const valid = [...body(18),...Array(6).fill(MOVE)];
+    Memory.data!.creepConfigs![old] = { role:"worker",roomName:room.name,args:[],body:body(19) };
+    Memory.data!.creepConfigs![next] = { role:"worker",roomName:room.name,args:[],body:valid };
+    const spawn = createSpawn("Spawn1",room,[old,next]);
+    Game.rooms[room.name] = room; Game.spawns = {Spawn1:spawn}; Object.setPrototypeOf(spawn,prototype);
+    prototype.work.call(spawn);
+    expect(spawn.spawnCreep).toHaveBeenCalledTimes(1);
+    expect(spawn.spawnCreep).toHaveBeenCalledWith(valid,expect.any(String),expect.anything());
+    expect(spawn.memory._lastSpawnFail).toMatchObject({ configName:old, bodyCost:12350, roomEnergyCapacityAvailable:12000 });
+    expect(spawn.memory.spawnList).toEqual([]);
+  });
+
   it("紧急 carrier 等在忙碌 spawn 时，空闲 spawn 仍可执行本地请求", () => {
     const room = { name: "W1N1", energyAvailable: 300, energyCapacityAvailable: 300 } as Room;
     const emergency = `W1N1:manual:maxcarrier:${Game.time}`;

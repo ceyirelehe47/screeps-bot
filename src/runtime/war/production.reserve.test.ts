@@ -79,3 +79,16 @@ it("控制器兵被储备策略拒绝后不记为已排队，解除储备即可�
   expect(spawn.memory.spawnList).toEqual([configName]);
   expect(task.controllerAttackerLastQueuedAt).toBe(Game.time);
 });
+
+it("八级房控制器队伍按 12000 预算组装 18 对 CLAIM 和 MOVE，七级房使用原容量", () => {
+  const { task, spawn } = setup();
+  const room = spawn.room;
+  Game.rooms = { [room.name]: room };
+  Object.assign(room, { controller: { level: 8 }, energyCapacityAvailable: 12_900 });
+  ensureControllerAttackConfig(task);
+  const body = () => Memory.data!.creepConfigs!["W1N1:war:W2N2:controllerAttacker:0"].body!;
+  expect(body()).toEqual([...Array(18).fill(CLAIM), ...Array(18).fill(MOVE)]);
+  Object.assign(room, { controller: { level: 7 }, energyCapacityAvailable: 5600 });
+  ensureControllerAttackConfig(task);
+  expect(body()).toHaveLength(16);
+});

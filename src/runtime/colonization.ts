@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { retireCreep } from "@/runtime/retirement";
 import { createTaskLifecycle } from "@/runtime/taskLifecycle";
 import { isDue } from "@/runtime/cadence";
@@ -78,7 +79,7 @@ function hasColonizationSquadProductionCapability(spawn: StructureSpawn): boolea
     getBodyCost([WORK, CARRY, MOVE]),
   );
 
-  return spawn.isActive() && spawn.room.energyCapacityAvailable >= minimumRequiredEnergyCapacity;
+  return spawn.isActive() && creepEnergyCapacity(spawn.room) >= minimumRequiredEnergyCapacity;
 }
 
 function ensureColonizationStore(): Record<string, ColonizationTask> {

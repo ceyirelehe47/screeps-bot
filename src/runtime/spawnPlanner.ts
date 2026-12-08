@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { searchRoomPath } from "@/movement/roomPath";
 import { getAcceptedSpawnReceipts, replaceSpawnQueue, readSpawnQueue } from "@/runtime/spawnRequests";
 import { selectLeastLoadedSpawn as selectSpawnByLoad } from "@/runtime/spawnHelpers";
@@ -490,7 +491,7 @@ function shouldQueuePowerBankCombatConfig(
     return false;
   }
 
-  if (config.roomName && fixedBodyExceedsCapacity(config, Game.rooms[config.roomName]?.energyCapacityAvailable ?? 0)) return false;
+  if (config.roomName && fixedBodyExceedsCapacity(config, creepEnergyCapacity(Game.rooms[config.roomName]) ?? 0)) return false;
   return getConfigCreeps(configName, context).length === 0;
 }
 
@@ -521,7 +522,7 @@ function shouldQueueConfig(
   config: CreepConfig,
   context?: SpawnPlanningContext,
 ): boolean {
-  if (fixedBodyExceedsCapacity(config, estimateSpawn.room.energyCapacityAvailable) || isSpawnConfigEconomicallyBlocked(configName, config)) return false;
+  if (fixedBodyExceedsCapacity(config, creepEnergyCapacity(estimateSpawn.room)) || isSpawnConfigEconomicallyBlocked(configName, config)) return false;
   if (isConfigQueuedInSpawns(spawns, configName) || isConfigSpawning(configName, context || createSpawnPlanningContext())) {
     return false;
   }
@@ -721,7 +722,7 @@ function queuePowerBankHaulerConfig(
   context: SpawnPlanningContext,
 ): void {
   if (spawns.length === 0) return;
-  if (fixedBodyExceedsCapacity(config, spawns[0].room.energyCapacityAvailable)) return;
+  if (fixedBodyExceedsCapacity(config, creepEnergyCapacity(spawns[0].room))) return;
   if (isPowerBankHaulingExhausted(configName, config)) return;
   if (isConfigQueuedInSpawns(spawns, configName)) return;
   if (isConfigSpawning(configName, context)) return;
@@ -932,7 +933,7 @@ function isSpawnableEmergencyCarrierConfig(spawn: StructureSpawn, roomName: stri
     const partCost = BODYPART_COST[part];
     return typeof partCost === "number" && Number.isFinite(partCost) ? sum + partCost : Number.NaN;
   }, 0);
-  return Number.isFinite(bodyCost) && bodyCost <= spawn.room.energyCapacityAvailable;
+  return Number.isFinite(bodyCost) && bodyCost <= creepEnergyCapacity(spawn.room);
 }
 
 function pruneEmergencyCarrierQueue(roomName: string, keepOne: boolean): boolean {

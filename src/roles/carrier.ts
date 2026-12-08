@@ -1,3 +1,4 @@
+import { skipSpawnRefill } from "@/runtime/spawnEnergy";
 import { resolveRoomEnergyPolicyForRoom } from "@/runtime/roomEnergyPolicy";
 import { retireCreep } from "@/runtime/retirement";
 import { refreshCarrierCargoActor } from "@/runtime/carrierCargo";
@@ -588,7 +589,8 @@ function getPlannedDeliveryTarget(creep: Creep): AnyStoreStructure | null {
   }
 
   const structureTarget = plannedTarget as AnyStoreStructure;
-  if (structureTarget.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
+  if ((structureTarget.structureType === STRUCTURE_SPAWN && skipSpawnRefill(getAssignedCarrierRoom(creep))) ||
+      structureTarget.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
     clearPostTransferPlan(creep);
     return null;
   }

@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { retireCreep } from "@/runtime/retirement";
 import { isDue } from "@/runtime/cadence";
 import { getCreepConfigService, getMemoryService, getTickContextService } from "@/runtime/runtimeServices";
@@ -38,7 +39,7 @@ function getBodyCarryCapacity(body: BodyPartConstant[]): number {
 }
 
 function hasFlagHaulProductionCapability(spawn: StructureSpawn): boolean {
-  return spawn.isActive() && spawn.room.energyCapacityAvailable >= getBodyCost([CARRY, MOVE]);
+  return spawn.isActive() && creepEnergyCapacity(spawn.room) >= getBodyCost([CARRY, MOVE]);
 }
 
 function getFlagHaulFlags(): Flag[] {
@@ -120,7 +121,7 @@ function shouldCancelForSmallEnergyOnly(summary: HaulableResourceSummary, source
     return false;
   }
 
-  return summary.energyAmount < getBodyCarryCapacity(buildStandardCarrierBody(sourceRoom.energyCapacityAvailable));
+  return summary.energyAmount < getBodyCarryCapacity(buildStandardCarrierBody(creepEnergyCapacity(sourceRoom)));
 }
 
 function getPreferredSourceFromFlagName(flagName: string): string | undefined {
@@ -274,7 +275,7 @@ function upsertFlagHaulConfig(task: FlagHaulTask, configName: string, amount?: n
   const existing = store[configName];
   const live = getLiveCreepsByConfig(configName).filter(creep => !creep.memory._recycleToRoom);
   const active = live.length > 0 || isConfigSpawning(configName);
-  const budget = amount === undefined ? room.energyCapacityAvailable : Math.min(room.energyCapacityAvailable,
+  const budget = amount === undefined ? creepEnergyCapacity(room) : Math.min(creepEnergyCapacity(room),
     Math.max(1, Math.ceil(amount / CARRY_CAPACITY)) * (BODYPART_COST[CARRY] + BODYPART_COST[MOVE]));
   const body = active && existing?.body ? existing.body : buildStandardCarrierBody(budget);
   const nextConfig: CreepConfig = {
@@ -305,7 +306,7 @@ function upsertSalvageConfigs(task: FlagHaulTask, amount: number): void {
   const source = Game.rooms[task.sourceRoom];
   if (!source) return;
   const names = getConfigNames(task);
-  const bodyCapacity = getBodyCarryCapacity(buildStandardCarrierBody(source.energyCapacityAvailable));
+  const bodyCapacity = getBodyCarryCapacity(buildStandardCarrierBody(creepEnergyCapacity(source)));
   const capacity = Math.max(bodyCapacity, ...names.flatMap(name => getLiveCreepsByConfig(name)
     .filter(c => !c.memory._recycleToRoom).map(c => typeof c.store.getCapacity === "function" ? c.store.getCapacity() ?? bodyCapacity : bodyCapacity)));
   const count = Math.max(1, Math.min(names.length, Math.ceil(amount / Math.max(1, capacity))));

@@ -1,3 +1,4 @@
+import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { createTaskLifecycle } from "@/runtime/taskLifecycle";
 import type { OutboundMissionOwner } from "@/runtime/outboundMissionRegistry";
 import { getCreepConfigService, getTickContextService, getMemoryService } from "@/runtime/runtimeServices";
@@ -118,7 +119,7 @@ function hasColonizationSquadProductionCapability(spawn: StructureSpawn): boolea
     getBodyCost([WORK, CARRY, MOVE]),
   );
 
-  return spawn.isActive() && spawn.room.energyCapacityAvailable >= minimumRequiredEnergyCapacity;
+  return spawn.isActive() && creepEnergyCapacity(spawn.room) >= minimumRequiredEnergyCapacity;
 }
 
 function getOwnedSpawnRooms(): string[] {
