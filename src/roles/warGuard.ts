@@ -35,6 +35,33 @@ function approach(creep: Creep, home: string, target: string, controller?: Struc
   moveToTargetRoom(creep, target, undefined, { routePurpose: "combat", reusePath: 10 });
 }
 
+const tile = (o: { pos: RoomPosition }) => o.pos.x * 50 + o.pos.y;
+
+/** 只为能实际施工的工人处理塔和出生点工地。两格均有掩体时从较薄的一侧打开。 */
+function interruptRebuild(creep: Creep, enemy: string, hostiles: Creep[], shields: Map<number, StructureRampart>):
+  { attack?: Creep | StructureRampart; step?: ConstructionSite } | undefined {
+  const workers = hostiles.filter(c => c.getActiveBodyparts(WORK) > 0);
+  if (!workers.length) return;
+  const sites = creep.room.find(FIND_HOSTILE_CONSTRUCTION_SITES).filter(s =>
+    s.owner.username === enemy && (s.structureType === STRUCTURE_TOWER || s.structureType === STRUCTURE_SPAWN));
+  sites.sort((a, b) => Number(b.structureType === STRUCTURE_TOWER) - Number(a.structureType === STRUCTURE_TOWER)
+    || creep.pos.getRangeTo(a) - creep.pos.getRangeTo(b));
+  for (const site of sites) {
+    const cover = shields.get(tile(site));
+    if (cover && cover.owner?.username !== enemy) continue;
+    let workerCover: StructureRampart | undefined;
+    for (const worker of workers) {
+      if (!worker.pos.inRangeTo(site.pos, 3)) continue;
+      const shield = shields.get(tile(worker));
+      if (!shield) return { attack: worker };
+      if (shield.owner?.username === enemy && (!workerCover || shield.hits < workerCover.hits)) workerCover = shield;
+    }
+    if (!workerCover) continue;
+    if (!cover) return { step: site };
+    return { attack: workerCover.hits < cover.hits ? workerCover : cover };
+  }
+}
+
 /** 普通驻军只在指定房间拦截指定对手，不沿途追击或调用强化。 */
 export const warGuardRole: RoleFactory = (target, home, enemy) => ({
   target(creep) {
@@ -67,19 +94,25 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
     }
 
     const structures = creep.room.find(FIND_HOSTILE_STRUCTURES);
-    const shields = new Set(structures.filter(s => s.structureType === STRUCTURE_RAMPART)
-      .map(s => s.pos.x * 50 + s.pos.y));
-    const exposed = (o: { pos: RoomPosition }) => !shields.has(o.pos.x * 50 + o.pos.y);
+    const shields = new Map<number, StructureRampart>();
+    for (const s of structures) {
+      if (s.structureType === STRUCTURE_RAMPART && s.hits > 0) shields.set(tile(s), s as StructureRampart);
+    }
+    const exposed = (o: { pos: RoomPosition }) => !shields.has(tile(o));
     const hostiles = creep.room.find(FIND_HOSTILE_CREEPS).filter(c => c.owner.username === enemy);
+    const rebuild = interruptRebuild(creep, enemy, hostiles, shields);
     const intruders = hostiles.filter(exposed);
     const armed = intruders.filter(isArmed);
     const builders = intruders.filter(c => c.getActiveBodyparts(WORK) || c.getActiveBodyparts(CLAIM));
     const power = creep.room.find(FIND_HOSTILE_POWER_CREEPS).filter(c => c.owner.username === enemy && exposed(c));
+    // 先按底层建筑选择目标，实际攻击同格掩体。下一 tick 重新查找，掩体消失即转打建筑。
     const buildings = structures.filter(s => isGarrisonBlocker(s) && s.hits > 0 &&
-      (s as OwnedStructure).owner?.username === enemy && exposed(s));
+      (s as OwnedStructure).owner?.username === enemy && (exposed(s) || shields.get(tile(s))?.owner?.username === enemy));
+    const surface = (s: Structure | null) => s && (shields.get(tile(s)) ?? s);
     const nearest = <T extends { pos: RoomPosition }>(items: T[]) => items.length ? creep.pos.findClosestByRange(items) : null;
-    const targets = [nearest(armed), nearest(builders), nearest(power), nearest(intruders),
-      nearest(buildings.filter(s => s.structureType === STRUCTURE_SPAWN)), nearest(buildings)];
+    const danger = nearest(armed);
+    const targets = [danger, rebuild?.attack, nearest(builders), nearest(power), nearest(intruders),
+      surface(nearest(buildings.filter(s => s.structureType === STRUCTURE_SPAWN))), surface(nearest(buildings))];
     const objective = targets.find(x => !!x);
     const shot = targets.find(x => x && creep.pos.inRangeTo(x.pos, 3));
     const contact = targets.find(x => x && creep.pos.isNearTo(x.pos));
@@ -89,19 +122,16 @@ export const warGuardRole: RoleFactory = (target, home, enemy) => ({
     if (wounded && (!contact || !melee || creep.hits < creep.hitsMax * 0.95)) creep.heal(creep);
     else if (contact && melee) creep.attack(contact);
     if (shot) creep.rangedAttack(shot);
-    if (objective) {
+    if (!danger && rebuild?.step) {
+      moveToTarget(creep, rebuild.step.pos, 0, { reusePath: 3, maxRooms: 1 });
+    } else if (objective) {
       const dangerous = armed.some(c => c === objective && c.getActiveBodyparts(ATTACK) > 0);
       const range = dangerous ? 3 : melee ? 1 : 2;
       if (!creep.pos.inRangeTo(objective.pos, range)) {
         moveToTarget(creep, objective, range, { reusePath: 2, maxRooms: 1, avoidExitTiles: true });
       }
     } else if (creep.room.controller) {
-      // 空工地不构成目标。附近有实际工人时优先拦截工人，工人被 rampart 遮蔽时才踩工地。
-      const site = hostiles.some(c => c.getActiveBodyparts(WORK)) && nearest(creep.room.find(FIND_HOSTILE_CONSTRUCTION_SITES)
-        .filter(s => s.owner.username === enemy && exposed(s) &&
-          (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_TOWER)));
-      if (site) moveToTarget(creep, site.pos, 0, { reusePath: 3, maxRooms: 1 });
-      else moveToTarget(creep, creep.room.controller, 3, { reusePath: 10 });
+      moveToTarget(creep, creep.room.controller, 3, { reusePath: 10 });
     }
     return false;
   },

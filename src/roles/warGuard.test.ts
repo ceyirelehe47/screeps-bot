@@ -117,14 +117,90 @@ it("满血贴身近远双打，负伤自疗仍远射，先处理会还击的守�
   expect(guard.heal).toHaveBeenCalledWith(guard);
   expect(guard.rangedAttack).toHaveBeenCalledTimes(2);
 });
-it("不打城墙、rampart、掩体下目标、控制器或第三方设施，拆除暴露建筑", () => {
+it("墙、空掩体、控制器、第三方建筑和第三方掩体都不进入攻击列表", () => {
   const lab = structure(STRUCTURE_LAB,27);
-  const guard = setup([hostile(26,WORK)],[],[structure(STRUCTURE_WALL,24),structure(STRUCTURE_RAMPART,26),
-    structure(STRUCTURE_TERMINAL,26),structure(STRUCTURE_CONTROLLER,24),structure(STRUCTURE_LINK,24,"third"),lab],true);
+  const guard = setup([hostile(26,WORK)],[],[structure(STRUCTURE_WALL,24),structure(STRUCTURE_RAMPART,26,"third"),
+    structure(STRUCTURE_TERMINAL,26),structure(STRUCTURE_CONTROLLER,24),structure(STRUCTURE_LINK,24,"third"),
+    structure(STRUCTURE_RAMPART,24),lab],true);
   role.target(guard);
   expect(guard.rangedAttack).toHaveBeenCalledWith(lab);
   expect(guard.attack).not.toHaveBeenCalled();
   expect(moveToTarget).toHaveBeenCalledWith(guard,lab,1,expect.objectContaining({maxRooms:1}));
+});
+it("先拆同格掩体，下一帧转打终端；只剩掩体时停止", () => {
+  const cover = structure(STRUCTURE_RAMPART,26), terminal = structure(STRUCTURE_TERMINAL,26);
+  const buildings = [terminal, cover];
+  const guard = setup([],[],buildings,true);
+  guard.hits = guard.hitsMax;
+  role.target(guard);
+  expect(guard.attack).toHaveBeenCalledWith(cover);
+  expect(guard.rangedAttack).toHaveBeenCalledWith(cover);
+  buildings.pop();
+  role.target(guard);
+  expect(guard.attack).toHaveBeenLastCalledWith(terminal);
+  expect(guard.rangedAttack).toHaveBeenLastCalledWith(terminal);
+  buildings[0] = cover;
+  role.target(guard);
+  expect(guard.attack).toHaveBeenCalledTimes(2);
+  expect(guard.rangedAttack).toHaveBeenCalledTimes(2);
+});
+it("远处有掩体的出生点保留建筑优先级，贴身仍能处理别的设施", () => {
+  const cover = structure(STRUCTURE_RAMPART,32), lab = structure(STRUCTURE_LAB,26);
+  const guard = setup([],[],[lab,cover,structure(STRUCTURE_SPAWN,32)],true);
+  role.target(guard);
+  expect(moveToTarget).toHaveBeenCalledWith(guard,cover,1,expect.objectContaining({maxRooms:1}));
+  expect(guard.rangedAttack).toHaveBeenCalledWith(lab);
+});
+it("工人和塔工地各有掩体时先打开较薄的工地掩体，再踩工地，忽略远处搬运工", () => {
+  const worker = hostile(27,WORK), roof = structure(STRUCTURE_RAMPART,27);
+  const site = structure(STRUCTURE_TOWER,26), cover = structure(STRUCTURE_RAMPART,26);
+  cover.hits = 1;
+  const buildings = [roof,cover];
+  const guard = setup([worker,hostile(32)],[site],buildings,true);
+  guard.hits = guard.hitsMax;
+  role.target(guard);
+  expect(guard.attack).toHaveBeenCalledWith(cover);
+  expect(guard.rangedAttack).toHaveBeenCalledWith(cover);
+  buildings.pop();
+  role.target(guard);
+  expect(moveToTarget).toHaveBeenLastCalledWith(guard,site.pos,0,expect.objectContaining({maxRooms:1}));
+  expect(guard.attack).toHaveBeenCalledTimes(1);
+});
+it("出生点工人的掩体更薄时先打开工人，暴露后立即转火工人", () => {
+  const worker = hostile(26,WORK), roof = structure(STRUCTURE_RAMPART,26);
+  const site = structure(STRUCTURE_SPAWN,28), cover = structure(STRUCTURE_RAMPART,28);
+  roof.hits = 5;
+  const buildings = [cover,roof];
+  const guard = setup([worker],[site],buildings);
+  role.target(guard);
+  expect(guard.rangedAttack).toHaveBeenCalledWith(roof);
+  buildings.pop();
+  role.target(guard);
+  expect(guard.rangedAttack).toHaveBeenLastCalledWith(worker);
+});
+it("指定玩家没有能在范围内施工的工人时不拆工地掩体，第三方工地也不触发", () => {
+  const cover = structure(STRUCTURE_RAMPART,26), site = structure(STRUCTURE_TOWER,26);
+  const other = { ...hostile(27,WORK), owner:{username:"third"} };
+  for (const units of [[], [hostile(27,CLAIM)], [hostile(30,WORK)], [other]]) {
+    const guard = setup(units,[site],[cover,structure(STRUCTURE_RAMPART,27)],true);
+    role.target(guard);
+    expect(guard.rangedAttack).not.toHaveBeenCalled();
+    expect(guard.attack).not.toHaveBeenCalled();
+  }
+  const guard = setup([hostile(27,WORK)],[structure(STRUCTURE_TOWER,26,"third")],[cover,structure(STRUCTURE_RAMPART,27)]);
+  role.target(guard);
+  expect(guard.rangedAttack).not.toHaveBeenCalled();
+});
+it("暴露的武装单位仍优先，安全模式下不再攻击掩体", () => {
+  const danger = hostile(24,ATTACK);
+  const guard = setup([danger,hostile(27,WORK)],[structure(STRUCTURE_TOWER,26)],
+    [structure(STRUCTURE_RAMPART,26),structure(STRUCTURE_RAMPART,27),structure(STRUCTURE_LAB,26)]);
+  role.target(guard);
+  expect(guard.rangedAttack).toHaveBeenCalledWith(danger);
+  Object.assign(guard.room.controller!,{safeMode:10});
+  role.target(guard);
+  expect(retireCreep).toHaveBeenCalled();
+  expect(guard.rangedAttack).toHaveBeenCalledTimes(1);
 });
 it("剩余普通 creep 先于建筑，优先目标尚远时仍会攻击身边的暴露建筑", () => {
   const civilian = hostile(31),extension = structure(STRUCTURE_EXTENSION,26);

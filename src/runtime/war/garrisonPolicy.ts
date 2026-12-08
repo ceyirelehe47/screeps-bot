@@ -31,7 +31,7 @@ export function clearForGarrison(room: Room, structures: Structure[]): boolean {
     !room.find(FIND_HOSTILE_CREEPS).some(isArmed) && room.find(FIND_HOSTILE_POWER_CREEPS).length === 0;
 }
 
-/** 驻军不能主动打 rampart。主力若已在拆有掩体的功能建筑，保留到掩体消失。 */
+/** 驻军也会拆功能建筑的同格掩体。已在场的主力仍协助到掩体消失，空墙不延长战役。 */
 export function hasCoveredBuilding(structures: Structure[]): boolean {
   const shields = new Set(structures.filter(s => s.structureType === STRUCTURE_RAMPART && s.pos)
     .map(s => s.pos.x * 50 + s.pos.y));
