@@ -12,6 +12,7 @@ jest.mock("@/runtime/cpuPhaseProfiler", () => ({
   measureCreepIntent: (fn: () => unknown) => fn(),
 }));
 
+import { spawnProfiles } from "@/config/spawnProfiles";
 import { mountSpawn } from "@/mount/mountSpawn";
 import { DEPOSIT_BODY } from "@/runtime/depositViability";
 import { type DepositHarvestTask } from "@/runtime/depositHarvest";
@@ -107,6 +108,35 @@ describe("mountSpawn", () => {
     expect(spawn.spawnCreep).toHaveBeenCalledWith([WORK, CARRY, MOVE], expect.any(String), expect.any(Object));
     expect(spawn.memory.spawnList).toEqual([]);
     expect(spawn.memory._lastSpawnFail).toMatchObject({ configName: blocked, bodyCost: 550, roomEnergyCapacityAvailable: 300 });
+  });
+
+  it("储备房驻军缺孵化能量时留队，补够后即使手动储备且仓库空也能出生", () => {
+    const home = "E3N54", target = "E2N54", key = `${home}:warGuard:${target}:0`;
+    const room = { name: home, controller: { my: true, level: 7 }, energyCapacityAvailable: 5600, energyAvailable: 5500,
+      storage: { store: { getUsedCapacity: () => 0 } }, find: () => [] } as unknown as Room;
+    const order = { sourceRoom: home, warSourceRoom: home, enemyUsername: "TooAngel", warCreatedAt: Game.time - 100 };
+    Memory.cfg = { warGarrisons: { [target]: order } };
+    Memory.runtime = { warGarrisons: { [target]: { ...order, activatedAt: Game.time - 50, lastSeenAt: Game.time } } };
+    const body = spawnProfiles.warGuard(room);
+    Memory.data!.creepConfigs![key] = { role: "warGuard", roomName: home, args: [target, home, order.enemyUsername], body };
+    const spawn = createSpawn("Guard", room, [key]);
+    Game.rooms[home] = room;
+    Game.spawns.Guard = spawn;
+    Game.flags = { RESERVE_E3N54: { name: "RESERVE_E3N54", pos: { roomName: home } } as Flag };
+    Object.setPrototypeOf(spawn, prototype);
+    (spawn.spawnCreep as jest.Mock).mockReturnValueOnce(ERR_NOT_ENOUGH_ENERGY);
+    prototype.work.call(spawn);
+    expect(spawn.memory._lastSpawnFail).toMatchObject({ configName: key, bodyCost: 5550, code: ERR_NOT_ENOUGH_ENERGY });
+    expect(spawn.memory.spawnList).toEqual([key]);
+    Game.time++;
+    Game.flags = { RESERVE: { name: "RESERVE", pos: { roomName: home } } as Flag };
+    room.energyAvailable = 5550;
+    prototype.work.call(spawn);
+    expect(spawn.spawnCreep).toHaveBeenCalledTimes(2);
+    expect(spawn.spawnCreep).toHaveBeenLastCalledWith(body, expect.any(String),
+      expect.objectContaining({ memory: expect.objectContaining({ configName: key, role: "warGuard" }) }));
+    expect(spawn.memory.spawnList).toEqual([]);
+    expect(spawn.memory._lastSpawnReject).toBeUndefined();
   });
 
   it.each(["powerBankAttacker", "powerBankHealer", "powerBankHauler"] as const)("RESERVE 下已启动 PB 的 %s 不被队首清理丢弃", role => {

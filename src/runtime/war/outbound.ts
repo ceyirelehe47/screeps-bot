@@ -1,4 +1,3 @@
-import { autoReservePolicy } from "@/runtime/autoReserveFlag";
 import { guardConfigName, matchesGarrison } from "./garrisonPolicy";
 import { WAR_CLEAR_DEBOUNCE_TICKS } from "./constants";
 import { siegeSlots, siegeConfigName } from "./siegeRoster";
@@ -70,7 +69,7 @@ export function canReinforceGuardedSiege(task: WarTask): boolean {
   return task.siegeLaunched === true || siegeSlots(task).some((_,i) => context.getCreepsByConfigName(siegeConfigName(task,i)).some(c=>c.room.name!==room.name));
 }
 
-/** 自动储备期间只续已接管的普通岗位。手动储备、母房防御和缺少观察仍可暂停。 */
+/** 已接管的普通岗位可在任何储备模式下补员。实际支付能力由 Spawn 判定。 */
 function canRelieveGarrison(name: string, config: CreepConfig): boolean {
   const [target, home, enemy] = config.args;
   const state = Memory.runtime?.warGarrisons?.[target];
@@ -79,13 +78,7 @@ function canRelieveGarrison(name: string, config: CreepConfig): boolean {
       state.lastSeenAt === undefined || Game.time - state.lastSeenAt > WAR_CLEAR_DEBOUNCE_TICKS ||
       name !== guardConfigName(home, target) || home !== config.roomName || home !== order.sourceRoom ||
       enemy !== order.enemyUsername || !config.body?.length) return false;
-  const room = Game.rooms[home];
-  if (!room?.controller?.my || !room.storage || !Game.flags[`RESERVE_${home}`] ||
-      Object.values(Game.flags).some(f => f.pos.roomName === home && f.name !== `RESERVE_${home}` &&
-        (f.name === "RESERVE" || f.name.startsWith("RESERVE_")))) return false;
-  // 半个自动储备下限留给母房经济。按整只成本预扣，不挪用终端待发资源。
-  const cost = config.body.reduce((sum, part) => sum + BODYPART_COST[part], 0);
-  return room.storage.store.getUsedCapacity(RESOURCE_ENERGY) >= autoReservePolicy(room).energyFloor / 2 + cost;
+  return Game.rooms[home]?.controller?.my === true;
 }
 
 export const warMissionOwner: OutboundMissionOwner = {

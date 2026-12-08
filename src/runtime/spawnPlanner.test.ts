@@ -693,7 +693,7 @@ it("RESERVE 下调度已投入战争搭档，不启动同源新战争", () => {
 });
 
 describe("邻房驻军轮换", () => {
-  it("遵守储备和防御限制，只有旧兵临近寿终才排一个替班", () => {
+  it("无接管凭证时仍遵守储备和防御限制，只有旧兵临近寿终才排一个替班", () => {
     resetScenarioWorld();
     const room = createRoom("E3N54", 7);
     room.energyCapacityAvailable = room.energyAvailable = 5600;
@@ -719,7 +719,7 @@ describe("邻房驻军轮换", () => {
   });
 });
 
-describe("常驻岗位在自动储备期间的补员", () => {
+describe("常驻岗位在储备期间的补员", () => {
   function station(viaRoom?: string) {
     resetScenarioWorld();
     const home = viaRoom ? "W1N57" : "E3N54", target = viaRoom ? "W2N58" : "E2N54";
@@ -745,18 +745,16 @@ describe("常驻岗位在自动储备期间的补员", () => {
     return { key, room, spawn, order, config, state, energy, schedule };
   }
 
-  it("原驻军阵亡、旧战役已归档仍补一只，实际执行复查预算和母房", () => {
+  it.each(["RESERVE_E3N54", "RESERVE", "RESERVE_manual"])("%s 下岗位空缺且仓库空时仍排一只，只允许指定母房执行", flag => {
     const { key, spawn, config, energy, schedule } = station();
+    Game.flags = { [flag]: { name: flag, pos: spawn.room.storage!.pos } as Flag };
+    energy(0);
     schedule(); schedule();
     expect(spawn.memory.spawnList?.filter(n => n === key)).toHaveLength(1);
     expect(getSpawnAdmission(key, config, "E3N54").allowed).toBe(true);
     expect(getSpawnAdmission(key, config, "E4N58").allowed).toBe(false);
-    energy(35549);
-    expect(getSpawnAdmission(key, config).allowed).toBe(false);
-    energy(35550);
-    expect(getSpawnAdmission(key, config).allowed).toBe(true);
     Game.flags.RESERVE = { name: "RESERVE", pos: spawn.room.storage!.pos } as Flag;
-    expect(getSpawnAdmission(key, config).allowed).toBe(false);
+    expect(getSpawnAdmission(key, config).allowed).toBe(true);
   });
 
   it("防御中、目标受保护、长期失明、过期或冒用岗位均不得借用已接防凭证", () => {

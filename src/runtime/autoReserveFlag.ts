@@ -13,7 +13,7 @@ function shouldManageRoom(room: Room): room is Room & { storage: StructureStorag
   return !!room.controller?.my && room.controller.level >= 4 && !!room.storage;
 }
 
-export function autoReservePolicy(room: Room) {
+function autoReservePolicy(room: Room) {
   const raw = Memory.cfg?.resourceControl?.rooms?.[room.name];
   const level = room.controller?.level ?? 0;
   const scale = level >= 8 ? 1 : level >= 7 ? 0.5 : level >= 6 ? 0.25 : 0.1;
