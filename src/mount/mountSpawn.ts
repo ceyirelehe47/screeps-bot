@@ -3,7 +3,7 @@ import { readSpawnQueue, replaceSpawnQueue, requestSpawn, consumeSpawnRequest, r
 import { isRoomInReserveMode } from "@/runtime/roomReserve";
 import { fixedBodyExceedsCapacity, getSpawnAdmission } from "@/runtime/outboundMissionPolicy";
 import { readSpawnExitDirections } from "@/config/deployment";
-import { issueMove } from "@/movement/traffic";
+import { issueMove, reserveSpawnBirthTile } from "@/movement/traffic";
 import { isSpawnActive } from "@/runtime/tickContext";
 import { getHarvesterBody, spawnProfiles } from "@/config/spawnProfiles";
 import { resolveRemoteMiningBody } from "@/runtime/remoteBodyPolicy";
@@ -159,6 +159,18 @@ const BIRTH_TILE_DELTAS: readonly (readonly [number, number])[] = [
  */
 function directBlockingCreepsOffSpawn(spawn: StructureSpawn): void {
   const birthPositions = getSpawnBirthPositions(spawn);
+  // 让位者下一帧可能立即走回唯一空格，使新生儿在 remainingTime=0 时一直无法落地。
+  // 多个出口可用时不限制交通；全被占用时继续执行下方的主动让位。
+  let onlyExit: RoomPosition | undefined;
+  for (const pos of birthPositions) {
+    if (!isClearExitTile(spawn.room, pos.x, pos.y)) continue;
+    if (onlyExit) {
+      onlyExit = undefined;
+      break;
+    }
+    onlyExit = pos;
+  }
+  if (onlyExit) reserveSpawnBirthTile(onlyExit);
   const blockers: Array<Creep | PowerCreep> = birthPositions.flatMap((pos) => [
     ...pos.lookFor(LOOK_CREEPS),
     ...pos.lookFor(LOOK_POWER_CREEPS),

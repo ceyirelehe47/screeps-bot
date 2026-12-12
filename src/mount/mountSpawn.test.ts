@@ -14,6 +14,7 @@ jest.mock("@/runtime/cpuPhaseProfiler", () => ({
 
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { mountSpawn } from "@/mount/mountSpawn";
+import { hasMoveDestinationConflict, issueMove, resolveTrafficIntents } from "@/movement/traffic";
 import { DEPOSIT_BODY } from "@/runtime/depositViability";
 import { type DepositHarvestTask } from "@/runtime/depositHarvest";
 import { releaseWarTaskOwner } from "@/runtime/warControl";
@@ -49,6 +50,64 @@ describe("mountSpawn", () => {
     Memory.data = { creepConfigs: {} } as Memory["data"];
     Game.rooms = {};
     Game.spawns = {};
+  });
+
+  it("E4N57 单出口让位后，阻止搬运工立即折返，落地后恢复该格通行", () => {
+    const name = "E4N57";
+    const obstacles: Record<string, StructureConstant> = {
+      "27:29": STRUCTURE_SPAWN, "28:29": STRUCTURE_LINK, "26:30": STRUCTURE_SPAWN,
+      "27:30": STRUCTURE_TERMINAL, "29:30": STRUCTURE_LINK, "28:31": STRUCTURE_STORAGE,
+    };
+    const pos = (x: number, y: number) => ({
+      x, y, roomName: name,
+      lookFor(type: string) {
+        if (type === LOOK_TERRAIN) return [y <= 28 || x === 26 && y === 29 ? "wall" : "plain"];
+        if (type === LOOK_CREEPS) return Object.values(Game.creeps).filter(c => c.pos.x === x && c.pos.y === y);
+        const structureType = obstacles[`${x}:${y}`];
+        return type === LOOK_STRUCTURES && structureType ? [{ structureType }] : [];
+      },
+    }) as unknown as RoomPosition;
+    const room = { name, getPositionAt: pos, controller: { my: true, level: 7 } } as unknown as Room;
+    Game.rooms[name] = room;
+    const spawn = createSpawn("Spawn26", room, []);
+    Object.assign(spawn, { pos: pos(27, 29), spawning: { name: "miner", remainingTime: 0 } });
+    const tile = pos(28, 30);
+    const carrier = { id: "carrier", name: "carrier", room, my: true, pos: tile, memory: {role:"carrier"},
+      move: jest.fn(() => OK), cancelOrder: jest.fn(() => OK) } as unknown as Creep;
+    Game.creeps = { carrier };
+    prototype.work.call(spawn);
+    expect(carrier.move).toHaveBeenCalledWith(TOP_RIGHT);
+    expect(resolveTrafficIntents().canceled).toBe(0);
+    Game.time++;
+    Object.assign(carrier, { pos: pos(29, 29) });
+    prototype.work.call(spawn);
+    expect(hasMoveDestinationConflict(tile)).toBe(true);
+    expect(issueMove(carrier, BOTTOM_LEFT)).toBe(OK);
+    expect(resolveTrafficIntents()).toEqual({ checked: 1, canceled: 1, unresolved: 0 });
+    expect(carrier.cancelOrder).toHaveBeenCalledWith("move");
+    Game.time++;
+    spawn.spawning = null;
+    expect(hasMoveDestinationConflict(tile)).toBe(false);
+    expect(issueMove(carrier, BOTTOM_LEFT)).toBe(OK);
+    expect(resolveTrafficIntents().canceled).toBe(0);
+  });
+
+  it("多个空格或未孵化完成时不预留，出口按当前孵化的实际方向判断", () => {
+    const roomName = "E4N57";
+    const pos = (x: number, y: number) => ({ x, y, roomName, lookFor: () => [] }) as unknown as RoomPosition;
+    const room = { name: roomName, getPositionAt: pos } as unknown as Room;
+    const spawn = createSpawn("Spawn26", room, []);
+    const east = pos(28, 29);
+    Object.assign(spawn, { pos: pos(27, 29), spawning: { remainingTime: 0 } });
+    prototype.work.call(spawn);
+    expect(hasMoveDestinationConflict(east)).toBe(false);
+    Object.assign(spawn.spawning!, { directions: [RIGHT], remainingTime: 1 });
+    prototype.work.call(spawn);
+    expect(hasMoveDestinationConflict(east)).toBe(false);
+    Object.assign(spawn.spawning!, { remainingTime: 0 });
+    prototype.work.call(spawn);
+    expect(hasMoveDestinationConflict(east)).toBe(true);
+    expect(hasMoveDestinationConflict(pos(27, 28))).toBe(false);
   });
 
   it("八级满房跳过 12350 的旧队首并立即允许 12000 的请求", () => {

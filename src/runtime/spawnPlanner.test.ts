@@ -15,6 +15,7 @@ jest.mock("@/runtime/safeZone", () => ({
 import { getSpawnAdmission } from "@/runtime/outboundMissionPolicy";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { scheduleSpawnTasks } from "@/runtime/spawnPlanner";
+import { mountSpawn } from "@/mount/mountSpawn";
 import { isDefenseMode } from "@/runtime/defenseMode";
 import { getSafeZone } from "@/runtime/safeZone";
 import { getPowerBankConfigName, POWER_BANK_STATUS } from "@/runtime/powerBankConstants";
@@ -97,6 +98,87 @@ const resetScenarioWorld = () => {
   Game.creeps = {};
   Memory.spawns = {};
 };
+
+describe("常驻工人接替", () => {
+  function setup(level = 7, key = "E4N57:worker:0") {
+    resetScenarioWorld();
+    const room = createRoom("E4N57", level);
+    room.energyCapacityAvailable = level === 6 ? 2300 : 5600;
+    const spawn = createSpawn(room, "Spawn27");
+    Game.rooms[room.name] = room;
+    Game.spawns[spawn.name] = spawn;
+    addLiveCarrier(room);
+    const lead = spawnProfiles.worker(room).length * CREEP_SPAWN_TIME;
+    const worker = { name: "incumbent", room, memory: { role: "worker", configName: key }, ticksToLive: lead } as Creep;
+    Game.creeps[worker.name] = worker;
+    Memory.data = { creepConfigs: { [key]: { role: "worker", roomName: room.name, args: [] } } };
+    Memory.cfg = {};
+    Game.flags = {};
+    return { key, room, spawn, lead, worker };
+  }
+
+  it.each([6, 7])("RCL%i 只在孵化时间边界排一次，现役和出生中的替补不排第三人", level => {
+    const { key, spawn, lead, worker } = setup(level);
+    worker.ticksToLive = lead + 1;
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).not.toContain(key);
+    worker.ticksToLive = lead;
+    Game.time++;
+    scheduleSpawnTasks();
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).toEqual([key]);
+    consumeSpawnRequest(spawn, key);
+    Game.creeps.next = { ...worker, name: "next", spawning: true } as Creep;
+    Game.time++;
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).toEqual([]);
+  });
+
+  it("储备房 48 节工人按原优先级排队，能量不足保留，充足后只提交一次出生", () => {
+    const { key, room, spawn, lead } = setup();
+    expect(lead).toBe(144);
+    Game.flags.RESERVE_E4N57 = { name: "RESERVE_E4N57", pos: room.storage!.pos } as Flag;
+    const previous = Object.getOwnPropertyDescriptor(global, "StructureSpawn");
+    try {
+      Object.assign(global, { StructureSpawn: function StructureSpawn() {} });
+      mountSpawn();
+      Object.setPrototypeOf(spawn, StructureSpawn.prototype);
+      spawn.spawnCreep = jest.fn(() => room.energyAvailable >= 3200 ? OK : ERR_NOT_ENOUGH_ENERGY);
+      room.energyAvailable = 2126;
+      scheduleSpawnTasks();
+      spawn.work();
+      expect(readSpawnQueue(spawn)).toEqual([key]);
+      expect(spawn.memory._lastSpawnFail?.code).toBe(ERR_NOT_ENOUGH_ENERGY);
+      Game.time++;
+      room.energyAvailable = 3200;
+      scheduleSpawnTasks();
+      spawn.work();
+      expect(spawn.spawnCreep).toHaveBeenLastCalledWith(spawnProfiles.worker(room), expect.any(String),
+        expect.objectContaining({ memory: expect.objectContaining({ role: "worker", configName: key }) }));
+      scheduleSpawnTasks();
+      spawn.work();
+      expect(spawn.spawnCreep).toHaveBeenCalledTimes(2);
+      expect(readSpawnQueue(spawn)).toEqual([]);
+    } finally {
+      if (previous) Object.defineProperty(global, "StructureSpawn", previous);
+      else Reflect.deleteProperty(global, "StructureSpawn");
+      Game.flags = {};
+    }
+  });
+
+  it.each(["临时", "自定义", "一次性", "未建仓", "防御中", "低级", "满级", "未知寿命", "出生中"])("%s 不提前下单", condition => {
+    const { key, room, worker, spawn } = setup(condition === "低级" ? 5 : condition === "满级" ? 8 : 7,
+      condition === "临时" ? "E4N57:worker:1" : "E4N57:worker:0");
+    if (condition === "自定义") Object.assign(Memory.data!.creepConfigs![key], { body: [WORK, CARRY, MOVE] });
+    if (condition === "一次性") Object.assign(Memory.data!.creepConfigs![key], { spawnOnce: {} });
+    if (condition === "未建仓") delete room.storage;
+    if (condition === "防御中") (isDefenseMode as jest.Mock).mockReturnValue(true);
+    worker.ticksToLive = condition === "未知寿命" ? undefined : 1;
+    if (condition === "出生中") Object.assign(worker, { spawning: true });
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).not.toContain(key);
+  });
+});
 
 describe("采矿持续补员回归", () => {
   it.each([

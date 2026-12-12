@@ -182,6 +182,7 @@ let receiptGame: typeof Game | undefined;
 let receiptTick = -1;
 let moveReceipts = new Map<AnyCreep, MoveIntentReceipt>();
 let destinationActors = new Map<string, Set<AnyCreep>>();
+let spawnBirthTiles: Set<string> | undefined;
 let squads = new Map<string, Squad>();
 let moveRevision = 0;
 let actorMoveRevisions = new WeakMap<AnyCreep, number>();
@@ -192,6 +193,7 @@ function currentMoveReceipts(): Map<AnyCreep, MoveIntentReceipt> {
     receiptTick = Game.time;
     moveReceipts = new Map<AnyCreep, MoveIntentReceipt>();
     destinationActors = new Map();
+    spawnBirthTiles = undefined;
     squads = new Map();
     moveRevision = 0; actorMoveRevisions = new WeakMap();
   }
@@ -209,10 +211,17 @@ export function getMoveIntentRevision(except: readonly AnyCreep[] = []): number 
 
 const destinationKey = (pos: Readonly<{ x: number; y: number; roomName: string }>): string => `${pos.roomName}:${pos.x}:${pos.y}`;
 
+/** 已经孵化完成的 Spawn 仅保留当帧唯一空出口，下一帧从房间重新取证。 */
+export function reserveSpawnBirthTile(pos: Pick<RoomPosition, "x" | "y" | "roomName">): void {
+  currentMoveReceipts();
+  (spawnBirthTiles ??= new Set()).add(destinationKey(pos));
+}
+
 /** 所有角色共享当帧已提交的落点；让路不能再把另一个单位推入这些格。 */
 export function hasMoveDestinationConflict(pos: Readonly<{ x: number; y: number; roomName: string }>, except: readonly AnyCreep[] = []): boolean {
   currentMoveReceipts();
-  return [...(destinationActors.get(destinationKey(pos)) ?? [])].some(actor => !except.includes(actor));
+  const key = destinationKey(pos);
+  return spawnBirthTiles?.has(key) || [...(destinationActors.get(key) ?? [])].some(actor => !except.includes(actor));
 }
 
 function removeMoveDestination(actor: AnyCreep, receipt: MoveIntentReceipt | undefined): void {
@@ -351,6 +360,14 @@ export function resolveTrafficIntents(): { checked: number; canceled: number; un
   for (const actors of [...attemptedActors.values(), ...destinationActors.values()]) {
     const ranked = [...actors].sort((a, b) => priority(b) - priority(a) || (a.id ?? a.name).localeCompare(b.id ?? b.name));
     for (const actor of ranked.slice(1)) selected.delete(actor);
+  }
+  // 先排除回填出生格的移动，随后由原有逻辑传播阻挡和编队约束。
+  // 也覆盖 Spawn.work 之前已提交移动的 PowerCreep。
+  if (spawnBirthTiles) {
+    for (const key of spawnBirthTiles) {
+      for (const actor of attemptedActors.get(key) ?? []) selected.delete(actor);
+      for (const actor of destinationActors.get(key) ?? []) selected.delete(actor);
+    }
   }
   // 传播被挡链；唯一落点的交换和环保持有效。
   let changed = true;

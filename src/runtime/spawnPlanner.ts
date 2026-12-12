@@ -21,6 +21,7 @@ import { type CreepConfig } from "@/types/system";
 import { fixedBodyExceedsCapacity, isSpawnConfigEconomicallyBlocked } from "@/runtime/outboundMissionPolicy";
 import { getRoleSpawnIntent } from "@/runtime/spawnIntent";
 import { remoteGuardEnemy } from "@/runtime/remoteMiningMissionPolicy";
+import { getOwnedRoomWorkforceConfigIdentity } from "@/runtime/roomWorkforceIdentity";
 
 const CARRIER_PRESPAWN_BUFFER_TICKS = 30;
 const UPGRADER_PRESPAWN_BUFFER_TICKS = 30;
@@ -560,6 +561,19 @@ function shouldQueueConfig(
 
   if (config.role === "carrier") {
     return shouldPreSpawnCarrier(estimateSpawn, configName, context);
+  }
+
+  if (config.role === "worker") {
+    const workers = getConfigCreeps(configName, context);
+    if (!workers.length) return true;
+    // 只衔接常驻的 0 号岗位，不为临时建设、修理或一次性任务预产。
+    // 提前量仅为新体型孵化时间，正常情况下不会同时多养一名在岗工人。
+    const room = estimateSpawn.room;
+    if (workers.length !== 1 || workers[0].spawning || !room.storage || !room.controller?.my ||
+        (room.controller.level !== 6 && room.controller.level !== 7) || isDefenseMode(room.name) ||
+        config.roomName !== room.name || config.spawnOnce || config.taskId || config.name || config.body ||
+        getOwnedRoomWorkforceConfigIdentity(configName, config)?.discriminator !== 0) return false;
+    return (workers[0].ticksToLive ?? Infinity) <= getSpawnTime(estimateSpawn, configName, context);
   }
 
   if (config.role === "upgrader" || config.role === "hubUpgrader") {

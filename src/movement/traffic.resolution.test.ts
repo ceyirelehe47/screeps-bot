@@ -1,4 +1,4 @@
-import { getMoveIntentReceipt, issueMove, registerSquadMovement, resolveTrafficIntents } from "./traffic";
+import { getMoveIntentReceipt, issueMove, registerSquadMovement, reserveSpawnBirthTile, resolveTrafficIntents } from "./traffic";
 import { getTickContextService } from "@/runtime/runtimeServices";
 jest.mock("@/runtime/runtimeServices", () => ({ getTickContextService: jest.fn() }));
 jest.mock("@/runtime/cpuPhaseProfiler", () => ({ measureCreepIntent: (fn: () => unknown) => fn() }));
@@ -23,6 +23,18 @@ it("keeps the first native accepted move and requires its receipt for an explici
   expect(issueMove(a, TOP, old)).toBe(OK);
   expect(getMoveIntentReceipt(a)!.direction).toBe(TOP);
 });
+it("出生格预约会拦下先提交的移动及后方跟随者，不影响异房同坐标", () => {
+  const a = actor("a", 10, 10), b = actor("b", 9, 10), c = actor("c", 10, 10, "E0N0");
+  issueMove(a, RIGHT);
+  reserveSpawnBirthTile({ x: 11, y: 10, roomName: "W0N0" });
+  issueMove(b, RIGHT);
+  issueMove(c, RIGHT);
+  expect(resolveTrafficIntents()).toEqual({ checked: 3, canceled: 2, unresolved: 0 });
+  expect(getMoveIntentReceipt(a)).toBeUndefined();
+  expect(getMoveIntentReceipt(b)).toBeUndefined();
+  expect(getMoveIntentReceipt(c)).toBeDefined();
+});
+
 it("resolves duplicate destinations deterministically", () => {
   const b = actor("b", 12, 10), a = actor("a", 10, 10);
   issueMove(b, LEFT); issueMove(a, RIGHT);
