@@ -58,12 +58,12 @@ function isRemoteSuspendedOrDangerous(targetRoom: string): boolean {
     return true;
   }
   const visibleRoom = Game.rooms[targetRoom];
-  const dangerous = visibleRoom ? !isRemoteRoomVisibleSafe(visibleRoom) : false;
+  const dangerous = visibleRoom ? !isRemoteRoomVisibleSafe(visibleRoom, remoteTask?.status === "active") : false;
   safetyCache.set(targetRoom, dangerous);
   return dangerous;
 }
 
-function isRemoteRoomVisibleSafe(room: Room): boolean {
+function isRemoteRoomVisibleSafe(room: Room, activeMining: boolean): boolean {
   const controller = room.controller;
   if (controller?.owner && !controller.my) return false;
   if (controller?.reservation && controller.reservation.username !== getMyUsername() && controller.reservation.username !== "Invader") return false;
@@ -87,7 +87,13 @@ function isRemoteRoomVisibleSafe(room: Room): boolean {
   }
 
   const hostileStructures = ctx ? ctx.getHostileStructures() : room.find(FIND_HOSTILE_STRUCTURES);
-  if (hostileStructures.some((s) => s.structureType !== STRUCTURE_CONTROLLER)) return false;
+  for (const structure of hostileStructures) {
+    if (structure.structureType === STRUCTURE_CONTROLLER) continue;
+    // 弃房遗留的采矿器仍会被列为敌方建筑。仅在运行中的无主外矿忽略明确停用的采矿器。
+    if (activeMining && controller && !controller.owner &&
+        structure.structureType === STRUCTURE_EXTRACTOR && structure.isActive?.() === false) continue;
+    return false;
+  }
 
   const structures = ctx ? ctx.getStructures() : room.find(FIND_STRUCTURES);
   if (structures.some((s) => s.structureType === STRUCTURE_KEEPER_LAIR)) return false;

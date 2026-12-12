@@ -334,6 +334,73 @@ describe("stable cardinal route passing", () => {
     } as Memory["data"];
   });
 
+  describe("无主外矿的遗留采矿器", () => {
+    function setup() {
+      const home = makeRoom("W1N1");
+      const remote = makeRoom("W5N5");
+      const extractor = { structureType: STRUCTURE_EXTRACTOR, isActive: jest.fn(() => false) } as const;
+      const hostileStructures: Partial<Structure>[] = [extractor];
+      const hostiles: Partial<Creep>[] = [];
+      const structures: Partial<Structure>[] = [extractor];
+      const controller = { my: false, reservation: { username: "me", ticksToEnd: 2000 } };
+      Object.assign(remote, { controller, find: jest.fn((type: FindConstant) => {
+        if (type === FIND_HOSTILE_STRUCTURES) return hostileStructures;
+        if (type === FIND_HOSTILE_CREEPS) return hostiles;
+        if (type === FIND_STRUCTURES) return structures;
+        return [];
+      }) });
+      Game.spawns = { Spawn1: { owner: { username: "me" } } as StructureSpawn };
+      Game.rooms = { W1N1: home, W5N5: remote };
+      const creep = makeCreep({ room: home, energy: 0 });
+      const role = remoteMiningCarrierRole("W5N5", "src1");
+      return { home, remote, creep, role, extractor, hostileStructures, hostiles, structures, controller };
+    }
+
+    it("自家预定的外矿可出车，同 tick 复用检查，下一 tick 重新检查", () => {
+      const { home, creep, role, extractor } = setup();
+      role.source!(creep);
+      role.source!(makeCreep({ room: home, name: "second", energy: 0 }));
+      expect(roomChangeCalls().map(call => call[1])).toEqual(["W5N5", "W5N5"]);
+      expect(extractor.isActive).toHaveBeenCalledTimes(1);
+      extractor.isActive.mockReturnValue(true);
+      Game.time++;
+      role.source!(creep);
+      expect(roomChangeCalls()).toHaveLength(2);
+      expect(clearMovementState).toHaveBeenCalledWith(creep);
+    });
+
+    it("外矿内的运输车可以在原岗位取能", () => {
+      const { remote, role, structures } = setup();
+      const pos = makePos(26, 25, remote.name);
+      const container = makeSourceContainer(2000, pos);
+      structures.push(container);
+      Game.getObjectById = jest.fn(() => ({ id: "src1", pos })) as unknown as Game["getObjectById"];
+      const creep = makeCreep({ room: remote, energy: 0 });
+      role.source!(creep);
+      expect(creep.withdraw).toHaveBeenCalledWith(container, RESOURCE_ENERGY);
+      expect(roomChangeCalls()[0][1]).toBe("W1N1");
+    });
+
+    it.each<[string, (world: ReturnType<typeof setup>) => void]>([
+      ["状态未知", w => { w.hostileStructures[0] = { structureType: STRUCTURE_EXTRACTOR }; }],
+      ["其他建筑", w => w.hostileStructures.push({ structureType: STRUCTURE_TOWER, isActive: () => false })],
+      ["核心", w => w.hostileStructures.push({ structureType: STRUCTURE_INVADER_CORE })],
+      ["守卫巢穴", w => w.structures.push({ structureType: STRUCTURE_KEEPER_LAIR })],
+      ["敌方单位", w => w.hostiles.push({ getActiveBodyparts: () => 1 })],
+      ["敌方预定", w => { w.controller.reservation.username = "other"; }],
+      ["敌方占领", w => Object.assign(w.controller, { owner: { username: "other" } })],
+      ["无控制器", w => Object.assign(w.remote, { controller: undefined })],
+      ["任务暂停", () => { Memory.data!.remoteMining!.W5N5.status = "suspended"; }],
+      ["没有任务", () => { delete Memory.data!.remoteMining!.W5N5; }],
+    ])("%s 时仍停留在母房", (_reason, change) => {
+      const world = setup();
+      change(world);
+      world.role.source!(world.creep);
+      expect(moveToTargetRoom).not.toHaveBeenCalled();
+      expect(clearMovementState).toHaveBeenCalledWith(world.creep);
+    });
+  });
+
   it("遇敌回到母房后载货切到卸货，空车释放交通状态", () => {
     Memory.data!.remoteMining!.W5N5.status = "defending";
     const home = makeRoom("W1N1");
