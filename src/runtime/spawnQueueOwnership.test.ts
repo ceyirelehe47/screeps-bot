@@ -28,6 +28,17 @@ describe("spawnQueueOwnership", () => {
     Game.time += 1;
   });
 
+  it("空队列无需检查激活状态，同 tick 新增请求仍会迁移", () => {
+    const a = createSpawn("A", false, []), b = createSpawn("B", true, []);
+    reconcile([a, b], ["job"]);
+    expect(a.isActive).not.toHaveBeenCalled();
+    expect(b.isActive).not.toHaveBeenCalled();
+    a.memory.spawnList = ["job"];
+    reconcile([a, b], ["job"]);
+    expect(a.memory.spawnList).toEqual([]);
+    expect(b.memory.spawnList).toEqual(["job"]);
+  });
+
   it("把 inactive owner 原子迁移到最小负载 active Spawn，并保留前置请求位置", () => {
     const configName = "W1N1:worker:0";
     const inactive = createSpawn("Spawn1", false, [configName]);

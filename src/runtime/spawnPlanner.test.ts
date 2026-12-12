@@ -99,6 +99,39 @@ const resetScenarioWorld = () => {
 };
 
 describe("采矿持续补员回归", () => {
+  it.each([
+    { first: "short", second: "long", firstTtl: 25, secondTtl: 25, bx: 13, onA: "long", onB: "" },
+    { first: "long", second: "short", firstTtl: 25, secondTtl: 25, bx: 13, onA: "long", onB: "" },
+    { first: "long", second: "short", firstTtl: 25, secondTtl: 33, bx: 27, onA: "long", onB: "short" },
+  ])("同一采矿点仅复用通勤距离，按各自体型和当前出生点补员 $first/$bx", scenario => {
+    resetScenarioWorld();
+    const room = createRoom("E4N63");
+    room.energyCapacityAvailable = 800;
+    const a = createSpawn(room, "A"), b = createSpawn(room, "B");
+    Object.assign(b.pos, { x: scenario.bx });
+    Game.rooms[room.name] = room;
+    Game.spawns = { B: b, A: a };
+    addLiveCarrier(room);
+    const source = { id: "mine", pos: { x: 20, y: 10, roomName: room.name, findInRange: () => [] }, room } as unknown as Source;
+    Game.getObjectById = jest.fn(() => source) as unknown as typeof Game.getObjectById;
+    Memory.cfg = {};
+    Memory.data = { creepConfigs: {} };
+    const key = `${room.name}:${room.name}:10:10:${room.name}:20:10`;
+    Memory.runtime = { spawnPlanner: { sourceWorkerCommutes: { [key]: { commute: 10, updatedAt: Game.time } } } };
+    const nameOf = (id: string) => `${room.name}:harvester:${id}`;
+    for (const id of [scenario.first, scenario.second]) {
+      const configName = nameOf(id);
+      Memory.data.creepConfigs![configName] = { role: "harvester", args: ["mine"], roomName: room.name,
+        body: id === "short" ? [WORK, MOVE] : [WORK, WORK, WORK, MOVE, MOVE, MOVE] };
+      Game.creeps[id] = { name: id, room, memory: { role: "harvester", configName },
+        ticksToLive: id === scenario.first ? scenario.firstTtl : scenario.secondTtl } as Creep;
+    }
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(a)).toEqual([nameOf(scenario.onA)]);
+    expect(readSpawnQueue(b)).toEqual(scenario.onB ? [nameOf(scenario.onB)] : []);
+    expect(Memory.runtime.spawnPlanner!.sourceWorkerCommutes[key].commute).toBe(10);
+  });
+
   it("常驻外矿守军按孵化时间加行程提前补一只，新老交接不排第三只", () => {
     resetScenarioWorld();
     const room = createRoom("W1N57",8);

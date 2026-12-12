@@ -12,7 +12,18 @@ export function selectLeastLoadedSpawn(
   spawns: readonly StructureSpawn[],
   load: (spawn: StructureSpawn) => number = getSpawnQueueLoad,
 ): StructureSpawn | undefined {
-  return [...spawns].sort((left, right) => load(left) - load(right) || left.name.localeCompare(right.name))[0];
+  if (spawns.length < 2) return spawns[0];
+  let best = spawns[0];
+  let bestLoad = load(best);
+  for (let i = 1; i < spawns.length; i += 1) {
+    const candidate = spawns[i];
+    const candidateLoad = load(candidate);
+    if (candidateLoad < bestLoad || (candidateLoad === bestLoad && candidate.name.localeCompare(best.name) < 0)) {
+      best = candidate;
+      bestLoad = candidateLoad;
+    }
+  }
+  return best;
 }
 
 export function ensureConfigStore(): Readonly<Record<string, CreepConfig>> {

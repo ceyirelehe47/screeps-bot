@@ -13,7 +13,8 @@ function beginTick(): void {
 }
 
 export function readSpawnQueue(spawn: StructureSpawn): readonly string[] {
-  return spawn.memory.spawnList ? Object.freeze(spawn.memory.spawnList) : EMPTY_QUEUE;
+  const queue = spawn.memory.spawnList;
+  return queue ? Object.freeze(queue) : EMPTY_QUEUE;
 }
 
 export function replaceSpawnQueue(spawn: StructureSpawn, names: readonly string[]): boolean {
@@ -56,7 +57,10 @@ export function recordAcceptedSpawn(spawn: StructureSpawn, configName: string, c
 /** 引擎的 spawning 在下一 tick 才反映成功 intent；GC 和准入必须也看本 tick 收据。 */
 export function hasAcceptedSpawn(configName: string, spawnNames?: ReadonlySet<string>): boolean {
   beginTick();
-  return [...accepted.values()].some(receipt => receipt.configName === configName && (!spawnNames || spawnNames.has(receipt.spawnName)));
+  for (const receipt of accepted.values()) {
+    if (receipt.configName === configName && (!spawnNames || spawnNames.has(receipt.spawnName))) return true;
+  }
+  return false;
 }
 
 export function hasSpawnAcceptedIntent(spawnName: string): boolean { beginTick(); return accepted.has(spawnName); }

@@ -5,6 +5,16 @@ describe("共用 Spawn 与 console 包装", () => {
   const spawn = (name: string, queue: string[] = [], spawning: string | null = null): StructureSpawn => ({
     name, spawning: spawning && { name: spawning }, memory: { spawnList: queue }, addTask: jest.fn(),
   } as unknown as StructureSpawn);
+  it("单次选择每座 Spawn 至多取一次负载，下一次选择重新读取队列", () => {
+    const a = spawn("A"), b = spawn("B"), c = spawn("C", ["old"]);
+    const all = Object.freeze([c, b, a]);
+    const load = jest.fn(getSpawnQueueLoad);
+    expect(selectLeastLoadedSpawn(all, load)).toBe(a);
+    expect(load).toHaveBeenCalledTimes(3);
+    a.memory.spawnList = ["now"];
+    expect(selectLeastLoadedSpawn(all, load)).toBe(b);
+    expect(load).toHaveBeenCalledTimes(6);
+  });
   it("负载包含孵化中项，平局按名称；计划负载由调用方提供", () => {
     const a = spawn("A", ["queued"]), b = spawn("B", [], "born"), source = [b, a];
     expect(getSpawnQueueLoad(b)).toBe(1); expect(selectLeastLoadedSpawn(source)).toBe(a);

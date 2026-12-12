@@ -1,7 +1,7 @@
 import { creepEnergyCapacity } from "@/runtime/spawnEnergy";
 import { searchRoomPath } from "@/movement/roomPath";
 import { getAcceptedSpawnReceipts, replaceSpawnQueue, readSpawnQueue } from "@/runtime/spawnRequests";
-import { selectLeastLoadedSpawn as selectSpawnByLoad } from "@/runtime/spawnHelpers";
+import { isConfigQueuedInSpawns, selectLeastLoadedSpawn } from "@/runtime/spawnHelpers";
 import { isSpawnActive } from "@/runtime/tickContext";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { resolveRemoteMiningBody } from "@/runtime/remoteBodyPolicy";
@@ -29,7 +29,7 @@ const LOCAL_SOURCE_RECOVERY_BUFFER_TICKS = 100;
 
 interface SpawnPlanningContext {
   spawnTimeByConfigName: Map<string, number>;
-  sourceWorkerThresholdByKey: Map<string, number>;
+  sourceCommuteByKey: Map<string, number>;
   configCreepsByName: Map<string, Creep[]>;
   spawningConfigNames: Set<string>;
 }
@@ -107,10 +107,6 @@ function getSpawnConfigPriority(roomName: string, configName: string): number {
   return 4 + getSpawnRolePriority(config?.role);
 }
 
-function isConfigQueued(spawn: StructureSpawn, configName: string): boolean {
-  return spawn.memory.spawnList?.includes(configName) ?? false;
-}
-
 function createSpawnPlanningContext(): SpawnPlanningContext {
   const spawningConfigNames = new Set(getAcceptedSpawnReceipts().map(receipt => receipt.configName));
   const tickContext = getTickContextService();
@@ -131,7 +127,7 @@ function createSpawnPlanningContext(): SpawnPlanningContext {
 
   return {
     spawnTimeByConfigName: new Map<string, number>(),
-    sourceWorkerThresholdByKey: new Map<string, number>(),
+    sourceCommuteByKey: new Map<string, number>(),
     configCreepsByName: new Map<string, Creep[]>(),
     spawningConfigNames,
   };
@@ -289,10 +285,16 @@ function getSpawnTime(spawn: StructureSpawn, configName: string, context?: Spawn
 }
 
 function estimatedQueueDelay(spawn: StructureSpawn, configName: string, context?: SpawnPlanningContext): number {
+  const queue = spawn.memory.spawnList;
+  let delay = spawn.spawning?.remainingTime ?? 0;
+  if (!queue?.length) return delay;
   const priority = getSpawnConfigPriority(spawn.room.name, configName);
-  return (spawn.spawning?.remainingTime ?? 0) + (spawn.memory.spawnList ?? [])
-    .filter(name => name !== configName && getSpawnConfigPriority(spawn.room.name, name) <= priority)
-    .reduce((sum, name) => sum + getSpawnTime(spawn, name, context), 0);
+  for (const name of queue) {
+    if (name !== configName && getSpawnConfigPriority(spawn.room.name, name) <= priority) {
+      delay += getSpawnTime(spawn, name, context);
+    }
+  }
+  return delay;
 }
 
 function estimateSourceWorkerPreSpawnThreshold(
@@ -321,30 +323,19 @@ function baseSourceWorkerPreSpawnThreshold(
   const anchor = getRoomCenterAnchor(spawn);
   const anchorBuffer = getAnchorSpawnBuffer(anchor, spawn);
   const cacheKey = `${spawn.room.name}:${anchor.roomName}:${anchor.x}:${anchor.y}:${workPos.roomName}:${workPos.x}:${workPos.y}`;
-  const cached = context?.sourceWorkerThresholdByKey.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
+  // 同一锚点和岗位可共享通勤路程。出生点偏移和体型孵化时间只属于当前请求。
+  let commute = context?.sourceCommuteByKey.get(cacheKey) ?? getCachedSourceWorkerCommute(cacheKey);
+  if (commute === undefined) {
+    const roomDistance = anchor.roomName === workPos.roomName ? 0 : Game.map.getRoomLinearDistance(anchor.roomName, workPos.roomName);
+    const result = searchRoomPath(anchor, workPos, { swampCost: 2, maxRooms: Math.min(16, roomDistance + 1) });
+    // 跨房 getRangeTo 返回 Infinity；预算耗尽时仅本 tick 使用有限估计。
+    commute = result.incomplete
+      ? roomDistance > 0 ? 50 * roomDistance : Math.max(Math.abs(anchor.x - workPos.x), Math.abs(anchor.y - workPos.y))
+      : result.path.length;
+    if (!result.incomplete) setCachedSourceWorkerCommute(cacheKey, commute);
   }
-
-  const persistedCommute = getCachedSourceWorkerCommute(cacheKey);
-  if (persistedCommute !== undefined) {
-    const threshold = persistedCommute + anchorBuffer + getSpawnTime(spawn, configName, context);
-    context?.sourceWorkerThresholdByKey.set(cacheKey, threshold);
-    return threshold;
-  }
-
-  const roomDistance = anchor.roomName === workPos.roomName ? 0 : Game.map.getRoomLinearDistance(anchor.roomName, workPos.roomName);
-  const result = searchRoomPath(anchor, workPos, { swampCost: 2, maxRooms: Math.min(16, roomDistance + 1) });
-  // 跨房 getRangeTo 返回 Infinity；即使预算耗尽也不能提前整整一生补产。
-  const fallback = roomDistance > 0 ? 50 * roomDistance : Math.max(Math.abs(anchor.x - workPos.x), Math.abs(anchor.y - workPos.y));
-  const commuteTime = (result.incomplete ? fallback : result.path.length) + anchorBuffer;
-  const produceTime = getSpawnTime(spawn, configName, context);
-  const threshold = commuteTime + produceTime;
-
-  context?.sourceWorkerThresholdByKey.set(cacheKey, threshold);
-  if (!result.incomplete) setCachedSourceWorkerCommute(cacheKey, commuteTime - anchorBuffer);
-
-  return threshold;
+  context?.sourceCommuteByKey.set(cacheKey, commute);
+  return commute + anchorBuffer + getSpawnTime(spawn, configName, context);
 }
 
 function shouldPreSpawnCarrier(spawn: StructureSpawn, configName: string, context?: SpawnPlanningContext): boolean {
@@ -687,10 +678,6 @@ function queueMissingConfig(
   config: CreepConfig,
   context: SpawnPlanningContext,
 ): void {
-  if (suppressRcl8MaintenanceReplacement(spawns, configName, config, context)) {
-    return;
-  }
-
   const emergencySpawn = config.role === "carrier" && config.roomName
     ? findQueuedEmergencyCarrierSpawn(spawns, config.roomName)
     : undefined;
@@ -706,25 +693,14 @@ function queueMissingConfig(
   }
 }
 
-function isConfigQueuedInSpawns(spawns: StructureSpawn[], configName: string): boolean {
+/** 激活状态在本 tick 内稳定。全失活时保留原队列归属，负载则每次选择都重新读取。 */
+function spawnCandidates(spawns: StructureSpawn[]): StructureSpawn[] {
   const activeSpawns = spawns.filter(isSpawnActive);
-  const candidates = activeSpawns.length > 0 ? activeSpawns : spawns;
-  return candidates.some((spawn) => isConfigQueued(spawn, configName));
-}
-
-function selectLeastLoadedSpawn(spawns: StructureSpawn[]): StructureSpawn | undefined {
-  if (spawns.length === 0) return undefined;
-
-  const activeSpawns = spawns.filter(isSpawnActive);
-  const candidates = activeSpawns.length > 0 ? activeSpawns : spawns;
-
-  return selectSpawnByLoad(candidates);
+  return activeSpawns.length > 0 ? activeSpawns : spawns;
 }
 
 function findQueuedEmergencyCarrierSpawn(spawns: StructureSpawn[], roomName: string): StructureSpawn | undefined {
-  const activeSpawns = spawns.filter(isSpawnActive);
-  const candidates = activeSpawns.length > 0 ? activeSpawns : spawns;
-  return candidates.find((spawn) =>
+  return spawns.find((spawn) =>
     spawn.memory.spawnList?.some((configName) => isEmergencyCarrierConfigName(roomName, configName)),
   );
 }
@@ -1021,9 +997,11 @@ function ensureRecoveryHarvester(
   if (local.length === 0 || hasRoomSourceWorker(room.name)) return false;
   if (local.some(([name]) => isConfigSpawning(name, context))) return false;
   const prefix = `${room.name}:manual:bootstrapHarvester:`;
+  const active = spawns.filter(isSpawnActive);
+  const candidates = active.length ? active : spawns;
   if (configs.names.some(name => name.startsWith(prefix) &&
-      (isConfigQueuedInSpawns(spawns, name) || isConfigSpawning(name, context)))) return true;
-  const targetSpawn = selectLeastLoadedSpawn(spawns.filter(isSpawnActive));
+      (isConfigQueuedInSpawns(candidates, name) || isConfigSpawning(name, context)))) return true;
+  const targetSpawn = selectLeastLoadedSpawn(active);
   if (!targetSpawn || local.some(([name]) => getSpawnBody(targetSpawn, name)
     .reduce((sum, part) => sum + BODYPART_COST[part], 0) <= room.energyAvailable)) return false;
   if (room.energyAvailable < BODYPART_COST[WORK] + BODYPART_COST[MOVE]) return true;
@@ -1072,7 +1050,7 @@ function tryQueueInitialHarvester(
 
   const [configName] = harvesterEntry;
   if (!isConfigSpawning(configName, context)) {
-    const targetSpawn = selectLeastLoadedSpawn(spawns);
+    const targetSpawn = selectLeastLoadedSpawn(spawnCandidates(spawns));
     if (targetSpawn) {
       queueConfig(targetSpawn, configName);
     }
@@ -1085,8 +1063,11 @@ export function scheduleSpawnTasks(): void {
   const planningContext = createSpawnPlanningContext();
   const spawnByRoom = new Map<string, StructureSpawn>();
   const spawnsByRoom = new Map<string, StructureSpawn[]>();
+  const candidatesByRoom = new Map<string, StructureSpawn[]>();
   for (const room of tickContext.getMyRooms()) {
-    spawnsByRoom.set(room.name, tickContext.getSpawnsByRoom(room.name));
+    const spawns = tickContext.getSpawnsByRoom(room.name);
+    spawnsByRoom.set(room.name, spawns);
+    candidatesByRoom.set(room.name, spawnCandidates(spawns));
     const spawn = tickContext.getPrimarySpawnByRoom(room.name);
     if (spawn) {
       spawnByRoom.set(room.name, spawn);
@@ -1123,17 +1104,20 @@ export function scheduleSpawnTasks(): void {
 
     if (!canExecuteSpawnRequest(configName, config)) continue;
 
+    const candidates = candidatesByRoom.get(config.roomName) ?? [];
     if (config.role === "powerBankHauler") {
-      queuePowerBankHaulerConfig(spawnsByRoom.get(config.roomName) ?? [], configName, config, planningContext);
+      queuePowerBankHaulerConfig(candidates, configName, config, planningContext);
       continue;
     }
 
     if (config.role === "powerBankAttacker" || config.role === "powerBankHealer") {
-      queuePowerBankCombatConfig(spawnsByRoom.get(config.roomName) ?? [], configName, config, planningContext);
+      queuePowerBankCombatConfig(candidates, configName, config, planningContext);
       continue;
     }
 
-    queueMissingConfig(spawnsByRoom.get(config.roomName) ?? [], configName, config, planningContext);
+    // 撤销旧请求要覆盖失活 Spawn；新请求只分配给候选池。
+    if (suppressRcl8MaintenanceReplacement(spawnsByRoom.get(config.roomName) ?? [], configName, config, planningContext)) continue;
+    queueMissingConfig(candidates, configName, config, planningContext);
   }
 
   const knownConfigNames = new Set(getCreepConfigService().getReadIndex().names);
@@ -1144,8 +1128,8 @@ export function scheduleSpawnTasks(): void {
     });
   }
 
-  for (const spawn of Array.from(spawnsByRoom.values()).flat()) {
-    prioritizeSpawnQueue(spawn);
+  for (const spawns of spawnsByRoom.values()) {
+    for (const spawn of spawns) prioritizeSpawnQueue(spawn);
   }
 }
 

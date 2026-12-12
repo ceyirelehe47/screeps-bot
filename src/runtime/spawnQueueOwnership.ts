@@ -1,4 +1,4 @@
-import { replaceSpawnQueue } from "@/runtime/spawnRequests";
+import { readSpawnQueue, replaceSpawnQueue } from "@/runtime/spawnRequests";
 import { selectLeastLoadedSpawn as selectSpawnByLoad } from "@/runtime/spawnHelpers";
 import { isSpawnActive } from "@/runtime/tickContext";
 
@@ -137,7 +137,8 @@ export function reconcileSpawnQueueOwnership(
   spawns: StructureSpawn[],
   options: SpawnQueueOwnershipOptions,
 ): void {
-  if (spawns.length === 0) {
+  // 仅检查本次调用的实时队列，空房无需排序、创建快照或计算迁移。
+  if (spawns.every(spawn => readSpawnQueue(spawn).length === 0)) {
     return;
   }
 
