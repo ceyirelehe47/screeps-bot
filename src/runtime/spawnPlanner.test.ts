@@ -180,6 +180,110 @@ describe("常驻工人接替", () => {
   });
 });
 
+describe("外矿运输接替", () => {
+  function setup(distance = 60) {
+    resetScenarioWorld();
+    const room = createRoom("E4N57", 7);
+    room.energyCapacityAvailable = room.energyAvailable = 5600;
+    const spawn = createSpawn(room, "Spawn27");
+    Game.rooms[room.name] = room;
+    Game.spawns[spawn.name] = spawn;
+    Game.flags = {};
+    Memory.cfg = {};
+    addLiveCarrier(room);
+    const key = "E4N57:remoteMine:E3N57:carrier:1";
+    Memory.data = {
+      remoteMining: { E3N57: { sourceRoom: room.name, targetRoom: "E3N57", status: "active",
+        sourceIds: ["s0", "s1"], sourceDistances: { s0: 75, s1: distance },
+        assignedAt: Game.time - 100, updatedAt: Game.time, lastHomeUnloadAt: Game.time - 1 } },
+      creepConfigs: { [key]: { role: "remoteMiningCarrier", roomName: room.name, args: ["E3N57", "s1"] } },
+    };
+    const incumbent = { name: "incumbent", room, ticksToLive: 1,
+      memory: { role: "remoteMiningCarrier", configName: key } } as Creep;
+    Game.creeps[incumbent.name] = incumbent;
+    return { key, room, spawn, incumbent, task: Memory.data.remoteMining!.E3N57, config: Memory.data.creepConfigs![key] };
+  }
+
+  it.each([[20, 51], [35, 81], [60, 132], [75, 150]])("单程 %i 格按新车孵化时间 %i 提前排一辆", (distance, lead) => {
+    const { key, spawn, incumbent } = setup(distance);
+    incumbent.ticksToLive = lead + 1;
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).toEqual([]);
+    Game.time++;
+    incumbent.ticksToLive = lead;
+    scheduleSpawnTasks();
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).toEqual([key]);
+    consumeSpawnRequest(spawn, key);
+    Game.time++;
+    Game.creeps.replacement = { ...incumbent, name: "replacement", spawning: true } as Creep;
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).toEqual([]);
+  });
+
+  it("没有卸货记录时，空岗仍可正常派第一辆", () => {
+    const { key, spawn, task, incumbent } = setup();
+    delete task.lastHomeUnloadAt;
+    delete Game.creeps[incumbent.name];
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(spawn)).toEqual([key]);
+  });
+
+  it.each<[string, (world: ReturnType<typeof setup>) => void]>([
+    ["尚未卸货", w => { delete w.task.lastHomeUnloadAt; }],
+    ["上次派线的旧记录", w => { w.task.lastHomeUnloadAt = w.task.assignedAt - 1; }],
+    ["卸货记录过期", w => { w.task.assignedAt = Game.time - 2000; w.task.lastHomeUnloadAt = Game.time - CREEP_LIFE_TIME - 1; }],
+    ["目标已暂停", w => { w.task.status = "suspended"; }],
+    ["已关闭外矿", () => { Memory.cfg = { remoteMining: { enabled: false } }; }],
+    ["母房正在防御", () => (isDefenseMode as jest.Mock).mockReturnValue(true)],
+    ["任务已转交", w => { w.task.sourceRoom = "E4N58"; }],
+    ["矿点已换位", w => w.task.sourceIds.reverse()],
+    ["矿点清单丢失", w => Object.assign(w.task, { sourceIds: undefined })],
+    ["一次性配置", w => Object.assign(w.config, { spawnOnce: {} })],
+    ["自定义体型", w => { Memory.data!.creepConfigs![w.key] = { ...w.config, body: [CARRY, MOVE] }; }],
+    ["手动指定名字", w => { Memory.data!.creepConfigs![w.key] = { ...w.config, name: "manual" }; }],
+    ["未建仓", w => { delete w.room.storage; }],
+    ["尚在出生", w => Object.assign(w.incumbent, { spawning: true })],
+    ["未知寿命", w => { w.incumbent.ticksToLive = undefined; }],
+  ])("%s 不提前派车", (_name, change) => {
+    const world = setup();
+    change(world);
+    scheduleSpawnTasks();
+    expect(readSpawnQueue(world.spawn)).not.toContain(world.key);
+  });
+
+  it("沿用收入任务准入，储备模式能实际孵化，刚暂停的任务撤销排队", () => {
+    const previous = Object.getOwnPropertyDescriptor(global, "StructureSpawn");
+    try {
+      Object.assign(global, { StructureSpawn: function StructureSpawn() {} });
+      mountSpawn();
+      for (const paused of [false, true]) {
+        const { spawn, key, task, room } = setup();
+        Game.flags.RESERVE_E4N57 = { name: "RESERVE_E4N57", pos: room.storage!.pos } as Flag;
+        Object.setPrototypeOf(spawn, StructureSpawn.prototype);
+        spawn.spawnCreep = jest.fn(() => OK);
+        scheduleSpawnTasks();
+        expect(readSpawnQueue(spawn)).toEqual([key]);
+        if (paused) task.status = "defending";
+        spawn.work();
+        scheduleSpawnTasks();
+        spawn.work();
+        expect(readSpawnQueue(spawn)).toEqual([]);
+        expect(spawn.spawnCreep).toHaveBeenCalledTimes(paused ? 0 : 1);
+        if (!paused) {
+          const [body, , options] = (spawn.spawnCreep as jest.Mock).mock.calls[0];
+          expect(body).toHaveLength(44);
+          expect(options.memory).toMatchObject({ role: "remoteMiningCarrier", configName: key });
+        }
+      }
+    } finally {
+      if (previous) Object.defineProperty(global, "StructureSpawn", previous);
+      else Reflect.deleteProperty(global, "StructureSpawn");
+      Game.flags = {};
+    }
+  });
+});
+
 describe("采矿持续补员回归", () => {
   it.each([
     { first: "short", second: "long", firstTtl: 25, secondTtl: 25, bx: 13, onA: "long", onB: "" },

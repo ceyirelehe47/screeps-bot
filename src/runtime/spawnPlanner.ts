@@ -21,6 +21,8 @@ import { type CreepConfig } from "@/types/system";
 import { fixedBodyExceedsCapacity, isSpawnConfigEconomicallyBlocked } from "@/runtime/outboundMissionPolicy";
 import { getRoleSpawnIntent } from "@/runtime/spawnIntent";
 import { remoteGuardEnemy } from "@/runtime/remoteMiningMissionPolicy";
+import { getRemoteMiningCarrierConfigName } from "@/runtime/remoteMining";
+import { hasRecentHomeUnload } from "@/runtime/openingRemoteEconomy";
 import { getOwnedRoomWorkforceConfigIdentity } from "@/runtime/roomWorkforceIdentity";
 
 const CARRIER_PRESPAWN_BUFFER_TICKS = 30;
@@ -561,6 +563,22 @@ function shouldQueueConfig(
 
   if (config.role === "carrier") {
     return shouldPreSpawnCarrier(estimateSpawn, configName, context);
+  }
+
+  if (config.role === "remoteMiningCarrier") {
+    const carriers = getConfigCreeps(configName, context);
+    if (!carriers.length) return true;
+    // 仅在旧车剩余寿命不超过新车孵化时间时接替，不叠加路程或排队时间。
+    const ttl = carriers[0].ticksToLive ?? Infinity;
+    if (carriers.length !== 1 || carriers[0].spawning || ttl > MAX_CREEP_SIZE * CREEP_SPAWN_TIME ||
+        !estimateSpawn.room.storage || config.spawnOnce || config.taskId || config.name || config.body) return false;
+    const [target, sourceId] = config.args;
+    const task = Memory.data?.remoteMining?.[target];
+    if (!task || !sourceId || task.sourceRoom !== estimateSpawn.room.name || task.targetRoom !== target ||
+        !hasRecentHomeUnload(task)) return false;
+    const slot = task.sourceIds?.indexOf(sourceId) ?? -1;
+    if (slot < 0 || configName !== getRemoteMiningCarrierConfigName(task.sourceRoom, target, slot)) return false;
+    return ttl <= getSpawnTime(estimateSpawn, configName, context);
   }
 
   if (config.role === "worker") {
