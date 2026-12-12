@@ -1,5 +1,5 @@
 import { POWER_BANK_STATUS, isPowerBankSearchRoom } from "@/runtime/powerBankConstants";
-import { updatePowerBankObservation } from "@/runtime/powerBankTaskState";
+import { isWaitingForPowerBankAdmission, updatePowerBankObservation } from "@/runtime/powerBankTaskState";
 
 export function ensureDiscoveryStore(): Record<string, PowerBankHarvestTask> {
   if (!Memory.data) {
@@ -91,9 +91,8 @@ export function cleanupStaleDiscoveries(): void {
       task.status === POWER_BANK_STATUS.DISCOVERED &&
       now - task.lastSeenTick > STALE_DISCOVERY_THRESHOLD
     ) {
-      // 等待测距或复看不能提前丢弃；过期仍交由 manager 的绝对截止门收尾。
-      if (task.blocker && ["target_not_visible", "target_bank_unconfirmed", "target_combat_threat", "path_measurement_pending"].includes(task.blocker) &&
-          task.bankExpiresAt !== undefined && Number.isFinite(task.bankExpiresAt)) continue;
+      // 尚在等待准入的记录由 manager 核对绝对衰减时间并统一结算。
+      if (isWaitingForPowerBankAdmission(task) && Number.isFinite(task.bankExpiresAt)) continue;
       delete store[id];
     }
   }

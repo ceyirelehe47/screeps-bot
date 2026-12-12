@@ -371,6 +371,47 @@ describe("PB 来源准入使用真实有界 PF 缓存", () => {
     expect(world.task.status).toBe("preparing_boosts");
   });
 
+  it("持续封锁超过 500 tick 后仍按原间隔重试，解除后重新测路且只准入一次", () => {
+    const world = scenario(() => false);
+    const policy = require("@/runtime/outboundMissionPolicy") as typeof import("@/runtime/outboundMissionPolicy");
+    const gate = jest.spyOn(policy, "canStartOutboundMission").mockReturnValue(false);
+    const bank = Game.rooms[TARGET].find(FIND_STRUCTURES).find(s => s.structureType === STRUCTURE_POWER_BANK)!;
+    const expiresAt = world.task.bankExpiresAt!;
+    for (let i = 0; i < 12; i++) {
+      const now = 1_000 + i * 50;
+      Game.time = now;
+      Object.assign(bank, { ticksToDecay: expiresAt - now });
+      world.runTick();
+      expect(world.task).toMatchObject({ status: "discovered", sourceRoom: "", blocker: "source_outbound_blocked",
+        nextAttemptAt: now + 50, bankExpiresAt: expiresAt });
+      expect(world.task.admissionLastMeasuredAt).toBeUndefined();
+    }
+    expect(Memory.data?.powerBankHarvestHistory ?? []).toEqual([]);
+    gate.mockReturnValue(true);
+    Game.time = world.task.nextAttemptAt! - 1;
+    world.runTick();
+    expect(world.task.status).toBe("discovered");
+    world.runUntilSelected();
+    expect(world.task.status).toBe("preparing_boosts");
+    expect(world.task.sourceRoom).not.toBe("");
+    expect(world.calls.length).toBeGreaterThan(0);
+  });
+
+  it("等待过久后重新发现威胁仍不得出发，衰减早于重试也要立即结算", () => {
+    const world = scenario(() => false);
+    const policy = require("@/runtime/outboundMissionPolicy") as typeof import("@/runtime/outboundMissionPolicy");
+    const gate = jest.spyOn(policy, "canStartOutboundMission").mockReturnValue(false);
+    world.runTick();
+    Game.time += 550;
+    gate.mockReturnValue(true);
+    world.setThreat();
+    world.runTick();
+    expect(world.task).toMatchObject({ status: "discovered", blocker: "target_combat_threat", sourceRoom: "" });
+    world.task.bankExpiresAt = Game.time;
+    world.runTick();
+    expect(world.task).toMatchObject({ status: "failed", failReason: "bank_expired" });
+  });
+
   it("静默跳过的来源写入拒绝原因，并经 powerBankStatus 输出", () => {
     const world = scenario(() => false);
     const policy = require("@/runtime/outboundMissionPolicy") as typeof import("@/runtime/outboundMissionPolicy");

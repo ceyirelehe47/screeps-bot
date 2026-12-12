@@ -96,6 +96,17 @@ export function getPowerBankStageTimeout(task: PowerBankHarvestTask): number | u
   return DEFAULT_STAGE_TIMEOUTS[task.status];
 }
 
+/** 尚未投入的发现任务可能在等待视野、测路或母房恢复。清理和阶段超时使用同一判断。 */
+export function isWaitingForPowerBankAdmission(task: PowerBankHarvestTask): boolean {
+  if (task.status !== POWER_BANK_STATUS.DISCOVERED) return false;
+  if (task.blocker === "source_outbound_blocked") {
+    // 只保留有明确重试时间和绝对截止时间的未选源任务，不能让残缺记录永久占位。
+    return task.sourceRoom === "" && Number.isSafeInteger(task.nextAttemptAt) && Number.isSafeInteger(task.bankExpiresAt);
+  }
+  return task.blocker === "target_not_visible" || task.blocker === "target_bank_unconfirmed" ||
+    task.blocker === "target_combat_threat" || task.blocker === "path_measurement_pending";
+}
+
 export function getPowerBankLifecycleFailure(task: PowerBankHarvestTask): string | undefined {
   if (isTerminalPowerBankStatus(task.status)) return undefined;
 
@@ -107,17 +118,8 @@ export function getPowerBankLifecycleFailure(task: PowerBankHarvestTask): string
     return "bank_expired";
   }
 
-  // 视野、战斗威胁或有界测路仍未证实时，不把旧 500-tick 准备超时
-  // 解释成不可达。bankExpiresAt 在本分支之前保持严格的绝对截止时间。
-  if (
-    task.status === POWER_BANK_STATUS.DISCOVERED &&
-    (task.blocker === "target_not_visible" ||
-      task.blocker === "target_bank_unconfirmed" ||
-      task.blocker === "target_combat_threat" ||
-      task.blocker === "path_measurement_pending")
-  ) {
-    return undefined;
-  }
+  // 绝对衰减时间优先，正常等待不受旧的 500 tick 准备超时影响。
+  if (isWaitingForPowerBankAdmission(task)) return undefined;
 
   const timeout = getPowerBankStageTimeout(task);
   if (

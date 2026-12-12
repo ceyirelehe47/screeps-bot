@@ -83,7 +83,26 @@ describe("powerBankDiscovery", () => {
     expect(ensureDiscoveryStore()[task.id]).toBe(task);
   });
 
-  it.each(["target_combat_threat", "path_measurement_pending"])("等待 %s 超过500 tick后他人攻击Bank不清除准入门", (blocker) => {
+  it("临时出房限制不被发现超时或旧清理提前丢弃，绝对截止时间仍生效", () => {
+    Game.time = 100;
+    Game.map.getRoomTerrain = jest.fn(() => createMockTerrain(Array.from({ length: 50 }, () => Array(50).fill(0))) as any);
+    recordPowerBankDiscovery(createMockPowerBank({ id: "pb-reserve", roomName: "E3N60", ticksToDecay: 4000 }));
+    const task = ensureDiscoveryStore()["pb-reserve"];
+    task.blocker = "source_outbound_blocked";
+    task.nextAttemptAt = 705;
+    Game.time = 700;
+    expect(getPowerBankLifecycleFailure(task)).toBeUndefined();
+    cleanupStaleDiscoveries();
+    expect(ensureDiscoveryStore()[task.id]).toBe(task);
+    expect(getPowerBankLifecycleFailure({ ...task, nextAttemptAt: undefined })).toBe("stage_timeout:discovered");
+    expect(getPowerBankLifecycleFailure({ ...task, bankExpiresAt: Infinity })).toBe("stage_timeout:discovered");
+    expect(getPowerBankLifecycleFailure({ ...task, sourceRoom: "E3N59" })).toBe("stage_timeout:discovered");
+    expect(getPowerBankLifecycleFailure({ ...task, status: "preparing_boosts" })).toBe("stage_timeout:preparing_boosts");
+    Game.time = 4100;
+    expect(getPowerBankLifecycleFailure(task)).toBe("bank_expired");
+  });
+
+  it.each(["target_combat_threat", "path_measurement_pending", "source_outbound_blocked"])("等待 %s 超过500 tick后他人攻击Bank不清除准入门", (blocker) => {
     Game.time = 100;
     Game.map.getRoomTerrain = jest.fn(() => createMockTerrain(Array.from({ length: 50 }, () => Array(50).fill(0))) as any);
     recordPowerBankDiscovery(createMockPowerBank({ id: "pb-wait-progress", roomName: "E3N60", hits: 2_000_000, ticksToDecay: 4000 }));
