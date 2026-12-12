@@ -121,8 +121,16 @@ function isEmpty(creep: Creep): boolean {
   return getCarriedEnergy(creep) === 0;
 }
 
-function retireIfLowTtl(creep: Creep): void {
-  if (typeof creep.ticksToLive === "number" && creep.ticksToLive < 150) {
+function getLowTtlRetireThreshold(targetRoom: string, sourceId?: string): number {
+  const dist = sourceId ? Memory.data?.remoteMining?.[targetRoom]?.sourceDistances?.[sourceId] : undefined;
+  if (typeof dist === "number" && Number.isFinite(dist) && dist > 0) {
+    return Math.max(40, Math.min(150, dist * 2 + 15));
+  }
+  return 150;
+}
+
+function retireIfLowTtl(creep: Creep, targetRoom: string, sourceId?: string): void {
+  if (typeof creep.ticksToLive === "number" && creep.ticksToLive < getLowTtlRetireThreshold(targetRoom, sourceId)) {
     if (typeof creep.suicide === "function") {
       retireCreep(creep, { owner: "remoteMining", mode: "suicide" });
     }
@@ -322,6 +330,15 @@ export const remoteMiningCarrierRole: RoleFactory = (targetRoom: string, sourceI
             return false;
           }
           if (code === OK) {
+            // withdraw 与 move 在同一 tick 不冲突；若本 tick 取满，直接起步返程省 1 tick 空等。
+            if (containerEnergy >= getFreeCapacity(creep)) {
+              moveToTargetRoom(creep, homeRoomName, getRetreatEncodedRoute(homeRoomName, targetRoom), {
+                plainCost: 2,
+                swampCost: 10,
+                profile: "travel",
+                reusePath: 10,
+              });
+            }
             return false; // withdraw 意图到下一 tick 才改变 Store，再按满载判定返程。
           }
         }
@@ -355,7 +372,7 @@ export const remoteMiningCarrierRole: RoleFactory = (targetRoom: string, sourceI
           return false;
         }
         if (creep.room.name === homeRoomName) {
-          retireIfLowTtl(creep);
+          retireIfLowTtl(creep, targetRoom, sourceId);
         }
         return true;
       }
@@ -395,11 +412,30 @@ export const remoteMiningCarrierRole: RoleFactory = (targetRoom: string, sourceI
         moveToTarget(creep, target, 1);
         return false;
       }
-      if (code === OK) creep.memory._rmcUnload = { targetRoom, tick: Game.time, energy: getCarriedEnergy(creep) };
+      if (code === OK) {
+        const carried = getCarriedEnergy(creep);
+        creep.memory._rmcUnload = { targetRoom, tick: Game.time, energy: carried };
+        const targetFree = target.store?.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+        const willBeEmpty = carried <= targetFree;
+        if (
+          willBeEmpty &&
+          !suspended &&
+          (creep.room.storage || creep.room.terminal) &&
+          (typeof creep.ticksToLive !== "number" || creep.ticksToLive >= getLowTtlRetireThreshold(targetRoom, sourceId))
+        ) {
+          moveToTargetRoom(creep, targetRoom, getOutboundEncodedRoute(homeRoomName, targetRoom), {
+            plainCost: 2,
+            swampCost: 10,
+            profile: "travel",
+            reusePath: 10,
+          });
+          return false;
+        }
+      }
       clearMovementState(creep);
 
       if (isEmpty(creep)) {
-        retireIfLowTtl(creep);
+        retireIfLowTtl(creep, targetRoom, sourceId);
       }
 
       return isEmpty(creep);

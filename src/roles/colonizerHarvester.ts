@@ -2,11 +2,60 @@ import { shelterRemoteMiningCivilian } from "@/roles/remoteMiningCivilian";
 import { getCreepConfigService, getTickContextService } from "@/runtime/runtimeServices";
 import { createHarvesterRole } from "@/roles/harvester";
 import { moveToTarget, moveToTargetRoom } from "@/roles/shared";
+import { measureCreepIntent } from "@/runtime/cpuPhaseProfiler";
 import { type RoleFactory } from "@/types/system";
 import { shouldPauseRemoteEnergyExtraction } from "@/runtime/energyInflowGuard";
 import { canUseColonizationTransit, readColonizationSupportPolicy } from "@/runtime/colonizationSupport";
 
-function shouldSkipFullContainerHarvestIntent(creep: Creep): boolean {
+function hasActiveCarryPart(creep: Creep): boolean {
+  return creep.body.some((part) => part.type === CARRY && part.hits > 0);
+}
+
+function findUnderfootSourceContainer(creep: Creep): StructureContainer | null {
+  const structures = creep.pos.lookFor(LOOK_STRUCTURES);
+  for (const structure of structures) {
+    if (structure.structureType === STRUCTURE_CONTAINER) {
+      return structure as StructureContainer;
+    }
+  }
+  return null;
+}
+
+function tryRemoteHarvesterContainerMaintenance(creep: Creep, source: Source): boolean {
+  const configName = creep.memory?.configName;
+  if (!configName?.includes(":remoteMine:") || !hasActiveCarryPart(creep)) {
+    return false;
+  }
+  const carriedEnergy = creep.store?.getUsedCapacity(RESOURCE_ENERGY) ?? 0;
+  if (carriedEnergy <= 0) {
+    return false;
+  }
+
+  const container = findUnderfootSourceContainer(creep);
+  if (container && typeof creep.repair === "function") {
+    const needsRepair =
+      container.hits <= container.hitsMax - 2000 ||
+      (source.energy === 0 && container.hits < container.hitsMax);
+    if (needsRepair) {
+      measureCreepIntent(() => creep.repair(container));
+      return true;
+    }
+    return false;
+  }
+
+  if (typeof creep.build === "function") {
+    const sites = creep.pos.lookFor(LOOK_CONSTRUCTION_SITES) as ConstructionSite[];
+    const containerSite = sites.find(site => site.my && site.structureType === STRUCTURE_CONTAINER);
+    if (containerSite) {
+      measureCreepIntent(() => creep.build(containerSite));
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function shouldSkipFullContainerHarvestIntent(creep: Creep, source: Source): boolean {
   const configName = creep.memory?.configName;
   if (
     configName?.includes(":remoteMine:") &&
@@ -14,13 +63,19 @@ function shouldSkipFullContainerHarvestIntent(creep: Creep): boolean {
   ) {
     return true;
   }
-  if (creep.body.some((part) => part.type === CARRY && part.hits > 0)) {
+  if (tryRemoteHarvesterContainerMaintenance(creep, source)) {
+    return true;
+  }
+  const container = findUnderfootSourceContainer(creep);
+  if (!container || container.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
     return false;
   }
-  return creep.pos.lookFor(LOOK_STRUCTURES).some((structure) => {
-    if (structure.structureType !== STRUCTURE_CONTAINER) return false;
-    return (structure as StructureContainer).store.getFreeCapacity(RESOURCE_ENERGY) <= 0;
-  });
+  if (hasActiveCarryPart(creep)) {
+    const carryFull = (creep.store?.getFreeCapacity(RESOURCE_ENERGY) ?? 1) <= 0;
+    const containerHealthy = container.hits >= container.hitsMax;
+    return carryFull && containerHealthy;
+  }
+  return true;
 }
 
 export const colonizerHarvesterRole: RoleFactory = (targetRoom?: string, sourceId?: string, encodedRouteRooms?: string) => {

@@ -149,10 +149,14 @@ export function runSiegeCampaign(task: WarTask): void {
       return;
     }
   } else if (noSpawns) {
-    task.order = "confirm";
-    task.clearSince ??= Game.time;
-    if (target.controller?.my || Game.time - task.clearSince >= 100) transitionWarTaskTerminal(task, "done", null);
-    return;
+    // 无驻军绑定时也要等敌塔清零后再进入完工倒计时，避免留下残塔提前撤军。
+    const hasHostileTowers = target.find(FIND_HOSTILE_STRUCTURES).some(s => s.structureType === STRUCTURE_TOWER);
+    if (!hasHostileTowers) {
+      task.order = "confirm";
+      task.clearSince ??= Game.time;
+      if (target.controller?.my || Game.time - task.clearSince >= 100) transitionWarTaskTerminal(task, "done", null);
+      return;
+    }
   }
   delete task.clearSince;
   if (!task.siegeWingCount) {

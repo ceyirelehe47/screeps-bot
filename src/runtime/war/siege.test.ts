@@ -288,3 +288,43 @@ it("目标房开启安全模式时，即使仍有敌方 Spawn，围城与双人�
     g.Memory = oldMem;
   }
 });
+
+it("无驻军绑定时敌方 Spawn 已清零但仍有敌塔，不提前进入 100 tick 完工倒计时", () => {
+  const g = global as unknown as { Memory: Memory };
+  const targetName = "E8N8";
+  const oldTarget = Game.rooms[targetName];
+  const oldMem = g.Memory;
+  try {
+    g.Memory = { data: { war: {} }, runtime: {}, cfg: {}, creeps: {} } as unknown as Memory;
+    const hostileStructures: Array<{ structureType: StructureConstant }> = [{ structureType: STRUCTURE_TOWER }];
+    Game.rooms[targetName] = {
+      name: targetName,
+      controller: { owner: { username: "opponent" }, level: 8 },
+      find: (kind: FindConstant) => {
+        if (kind === FIND_HOSTILE_SPAWNS) return [];
+        if (kind === FIND_HOSTILE_STRUCTURES) return hostileStructures;
+        return [];
+      },
+    } as unknown as Room;
+
+    const siegeTask: WarTask = {
+      ...order,
+      targetRoom: targetName,
+      squad: "siege",
+      status: "clearing",
+      siegeWingCount: 2,
+      siegeLaunched: true,
+    };
+    runSiegeCampaign(siegeTask);
+    expect(siegeTask.order).toBe("engage");
+    expect(siegeTask.clearSince).toBeUndefined();
+
+    hostileStructures.length = 0;
+    runSiegeCampaign(siegeTask);
+    expect(siegeTask.order).toBe("confirm");
+    expect(siegeTask.clearSince).toBe(Game.time);
+  } finally {
+    if (oldTarget) Game.rooms[targetName] = oldTarget; else delete Game.rooms[targetName];
+    g.Memory = oldMem;
+  }
+});

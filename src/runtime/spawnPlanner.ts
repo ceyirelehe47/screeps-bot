@@ -4,6 +4,7 @@ import { getAcceptedSpawnReceipts, replaceSpawnQueue, readSpawnQueue } from "@/r
 import { selectLeastLoadedSpawn as selectSpawnByLoad } from "@/runtime/spawnHelpers";
 import { isSpawnActive } from "@/runtime/tickContext";
 import { spawnProfiles } from "@/config/spawnProfiles";
+import { resolveRemoteMiningBody } from "@/runtime/remoteBodyPolicy";
 import { hasMatchingCreepBody } from "@/runtime/minerBodyPolicy";
 import { isDefenseMode } from "@/runtime/defenseMode";
 import { spawnMaxCarrierRaw } from "@/runtime/emergencySpawning";
@@ -263,6 +264,11 @@ function getSpawnBody(spawn: StructureSpawn, configName: string): BodyPartConsta
 
   if (config.body && config.body.length > 0) {
     return [...config.body];
+  }
+
+  const remoteBody = resolveRemoteMiningBody(spawn.room, configName, config);
+  if (remoteBody) {
+    return remoteBody;
   }
 
   return spawnProfiles[config.role](spawn.room);

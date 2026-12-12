@@ -197,4 +197,27 @@ describe("colonizerHarvesterRole", () => {
     expect(creep.harvest).not.toHaveBeenCalled();
     expect(mockedMoveToTarget).not.toHaveBeenCalled();
   });
+
+  it("带 CARRY 的外矿矿工会在容器受损时自修容器，并在源能量枯竭时补满血", () => {
+    const damagedContainer = {
+      structureType: STRUCTURE_CONTAINER,
+      hits: 247_000,
+      hitsMax: 250_000,
+      store: { getFreeCapacity: jest.fn(() => 1000) },
+    } as unknown as StructureContainer;
+    const workPos = createPosition(10, 10, [damagedContainer]);
+    const creep = createCreep("W1N0", workPos, true);
+    creep.memory.configName = "E1N57:remoteMine:W1N0:harvester:source-a";
+    creep.store = {
+      getUsedCapacity: jest.fn(() => 50),
+      getFreeCapacity: jest.fn(() => 0),
+    } as unknown as StoreDefinition;
+    creep.repair = jest.fn(() => OK);
+    const source = bindSource(workPos);
+    (source as unknown as { energy: number }).energy = 1500;
+
+    colonizerHarvesterRole("W1N0", "source-a").source?.(creep);
+    expect(creep.repair).toHaveBeenCalledWith(damagedContainer);
+    expect(creep.harvest).not.toHaveBeenCalled();
+  });
 });

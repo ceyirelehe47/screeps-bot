@@ -262,5 +262,62 @@ describe("remoteDefenderRole", () => {
       expect(creep.rangedAttack).not.toHaveBeenCalledWith(playerTower);
       expect(creep.rangedMassAttack).not.toHaveBeenCalled();
     });
+
+    it("近战拆迁体贴近 L0 Invader Core 使用 attack 单点拆除，不误伤玩家建筑", () => {
+      setupMemory(setupTask("npc_invader_core"));
+      const core = makeHostileStructure({ id: "core-0", x: 26, y: 25 }) as StructureInvaderCore;
+      const creep = makeCreep({
+        body: [
+          ...Array.from({ length: 10 }, () => ({ type: ATTACK as BodyPartConstant, hits: 100 })),
+          ...Array.from({ length: 10 }, () => ({ type: MOVE as BodyPartConstant, hits: 100 })),
+        ],
+      });
+      creep.attack = jest.fn(() => OK);
+      (creep.room as any).find = jest.fn((type: number, opts?: { filter?: (target: any) => boolean }) => {
+        if (type === FIND_HOSTILE_STRUCTURES) {
+          const all = [core];
+          return opts?.filter ? all.filter(opts.filter) : all;
+        }
+        return [];
+      });
+
+      remoteDefenderRole(TARGET_ROOM).target(creep);
+      expect(creep.attack).toHaveBeenCalledWith(core);
+      expect(creep.rangedMassAttack).not.toHaveBeenCalled();
+    });
+
+    it("母房疗伤未满 90% 时原地自疗不重进战场，避免跨房边界乒乓", () => {
+      const creep = makeCreep({ roomName: SOURCE_ROOM, hits: 800, hitsMax: 1600 });
+      const role = remoteDefenderRole(TARGET_ROOM);
+      role.target(creep);
+      expect(creep.heal).toHaveBeenCalledWith(creep);
+      expect(moveToTargetRoom).not.toHaveBeenCalled();
+
+      creep.hits = 1500;
+      role.target(creep);
+      expect(moveToTargetRoom).toHaveBeenCalledWith(creep, TARGET_ROOM, undefined, expect.anything());
+    });
+
+    it("集火敌方治疗兵时同时风筝贴身近战敌人，且避开墙体格", () => {
+      const creep = makeCreep({ x: 25, y: 25 });
+      const healer = makeHostile({
+        id: "healer-0", x: 27, y: 25,
+        body: [{ type: HEAL, hits: 100 }, { type: MOVE, hits: 100 }],
+      });
+      const melee = makeHostile({
+        id: "melee-0", x: 26, y: 25,
+        body: [{ type: ATTACK, hits: 100 }, { type: MOVE, hits: 100 }],
+      });
+      (creep.room as any).find = jest.fn((type: number) => type === FIND_HOSTILE_CREEPS ? [healer, melee] : []);
+      // 把正西 (24,25) 设为墙，逼迫风筝改走非墙格
+      (creep.room as any).getTerrain = jest.fn(() => ({
+        get: (x: number, y: number) => (x === 24 && y === 25 ? TERRAIN_MASK_WALL : 0),
+      }));
+
+      remoteDefenderRole(TARGET_ROOM).target(creep);
+      expect(creep.rangedAttack).toHaveBeenCalledWith(healer);
+      expect(creep.move).toHaveBeenCalled();
+      expect((creep.move as jest.Mock).mock.calls[0][0]).not.toBe(LEFT);
+    });
   });
 });

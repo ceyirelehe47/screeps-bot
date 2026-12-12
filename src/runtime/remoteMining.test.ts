@@ -640,3 +640,110 @@ it("容器在自己的衰减点扣血不判攻击，额外损伤才进入玩家�
   Game.time += 1; container.hits -= 1; container.ticksToDecay -= 1;
   expect(getActiveDefenseReason(room, task)).toBe("player_aggression");
 });
+
+describe("外矿效率与 NPC 防御升级回归", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    delete (global as any).__runtimeServices;
+    registerRuntimeServices(undefined);
+    Game.time = 1000;
+    Game.rooms = {};
+    Game.spawns = {};
+    Game.creeps = {};
+    Memory.cfg = {};
+    Memory.runtime = {};
+    Memory.data = {};
+  });
+
+  it("道路轻度磨损 (>80%) 不新派 remoteWorker，达到 80% 才派工并在岗修满", () => {
+    const home = createRclRoom("W1N1", 8);
+    const road = { structureType: STRUCTURE_ROAD, hits: 4_900, hitsMax: 5_000 } as Structure;
+    const remote = createVisibleTargetRoom("W1N0", { structures: [road] });
+    Game.rooms = { W1N1: home, W1N0: remote };
+    Game.spawns.Spawn1 = createSpawn(home);
+    const store = ensureRemoteMiningStore();
+    store.W1N0 = {
+      sourceRoom: "W1N1", targetRoom: "W1N0", status: "active",
+      sourceIds: ["src1"], assignedAt: 1, updatedAt: 1,
+    };
+    const workerCfg = getRemoteWorkerConfigName("W1N1", "W1N0");
+
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(ensureConfigStore()[workerCfg]).toBeUndefined();
+
+    road.hits = 4_000;
+    Game.time++;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(ensureConfigStore()[workerCfg]).toMatchObject({ role: "remoteWorker", roomName: "W1N1" });
+
+    // 在岗维护工存在时，修到 4900 仍继续保留直至修满
+    Game.creeps.rw1 = { name: "rw1", room: remote, memory: { role: "remoteWorker", configName: workerCfg } } as Creep;
+    road.hits = 4_900;
+    Game.time++;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(ensureConfigStore()[workerCfg]?.roomName).toBe("W1N1");
+  });
+
+  it("NPC Invader 清除后 5 tick 即快速恢复采矿，强力双奶队触发第二防御槽位 defender:1", () => {
+    const home = createRclRoom("W1N1", 8);
+    home.energyCapacityAvailable = 12_900;
+    const healer1 = {
+      owner: { username: "Invader" }, hits: 1200, hitsMax: 1200,
+      body: [...Array(6).fill({ type: HEAL, hits: 100 }), ...Array(6).fill({ type: MOVE, hits: 100 })],
+      getActiveBodyparts: (p: BodyPartConstant) => (p === HEAL || p === MOVE ? 6 : 0),
+    } as unknown as Creep;
+    const healer2 = { ...healer1 } as unknown as Creep;
+    const ranged = {
+      owner: { username: "Invader" }, hits: 1600, hitsMax: 1600,
+      body: [...Array(8).fill({ type: RANGED_ATTACK, hits: 100 }), ...Array(8).fill({ type: MOVE, hits: 100 })],
+      getActiveBodyparts: (p: BodyPartConstant) => (p === RANGED_ATTACK || p === MOVE ? 8 : 0),
+    } as unknown as Creep;
+    const hostiles = [healer1, healer2, ranged];
+    const remote = createVisibleTargetRoom("W1N0", { hostileCreeps: hostiles });
+    Game.rooms = { W1N1: home, W1N0: remote };
+    Game.spawns.Spawn1 = createSpawn(home);
+    const store = ensureRemoteMiningStore();
+    store.W1N0 = {
+      sourceRoom: "W1N1", targetRoom: "W1N0", status: "active",
+      sourceIds: ["src1", "src2"], assignedAt: 1, updatedAt: 1,
+    };
+
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(store.W1N0.status).toBe("defending");
+    expect(store.W1N0.defenseReason).toBe("npc_invader");
+    expect(ensureConfigStore()[getRemoteDefenderConfigName("W1N1", "W1N0", 0)]?.roomName).toBe("W1N1");
+    expect(ensureConfigStore()[getRemoteDefenderConfigName("W1N1", "W1N0", 1)]?.roomName).toBe("W1N1");
+
+    // 敌军清零后 5 tick 快速复产并清理 defender:0 与 defender:1
+    hostiles.length = 0;
+    Game.time++;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(store.W1N0.status).toBe("defending");
+    expect(ensureConfigStore()[getRemoteDefenderConfigName("W1N1", "W1N0", 1)]).toBeUndefined();
+
+    Game.time += 5;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(store.W1N0.status).toBe("active");
+    expect(ensureConfigStore()[getRemoteDefenderConfigName("W1N1", "W1N0", 0)]).toBeUndefined();
+  });
+
+  it("RCL4 母房也能通过近战拆迁体清理 L0 Invader Core，不再因容量不足暂停", () => {
+    const home = createRclRoom("W1N1", 4);
+    home.energyCapacityAvailable = 1300;
+    Memory.cfg = { remoteMining: { earlyRooms: ["W1N1"] } };
+    const core = createRemoteInvaderCore();
+    const remote = createVisibleTargetRoom("W1N0", { hostileStructures: [core] });
+    Game.rooms = { W1N1: home, W1N0: remote };
+    Game.spawns.Spawn1 = createSpawn(home);
+    const store = ensureRemoteMiningStore();
+    store.W1N0 = {
+      sourceRoom: "W1N1", targetRoom: "W1N0", status: "active",
+      sourceIds: ["src1"], assignedAt: 1, updatedAt: 1,
+    };
+
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(store.W1N0.status).toBe("defending");
+    expect(store.W1N0.defenseReason).toBe("npc_invader_core");
+    expect(ensureConfigStore()[getRemoteDefenderConfigName("W1N1", "W1N0", 0)]?.roomName).toBe("W1N1");
+  });
+});

@@ -6,6 +6,7 @@ import { readSpawnExitDirections } from "@/config/deployment";
 import { issueMove } from "@/movement/traffic";
 import { isSpawnActive } from "@/runtime/tickContext";
 import { getHarvesterBody, spawnProfiles } from "@/config/spawnProfiles";
+import { resolveRemoteMiningBody } from "@/runtime/remoteBodyPolicy";
 import { recordFixedCpuAction } from "@/runtime/cpuPhaseProfiler";
 import { getCreepConfigService } from "@/runtime/runtimeServices";
 import { isRcl8MaintenanceUpgraderConfig } from "@/runtime/upgraderPolicy";
@@ -49,6 +50,11 @@ function chooseBody(spawn: StructureSpawn, configName: string): BodyPartConstant
 
   if (config.role === "harvester") {
     return getHarvesterBody(spawn.room);
+  }
+
+  const remoteBody = resolveRemoteMiningBody(spawn.room, configName, config);
+  if (remoteBody) {
+    return remoteBody;
   }
 
   return spawnProfiles[config.role](spawn.room);
