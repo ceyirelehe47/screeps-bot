@@ -1000,6 +1000,26 @@ export function runTowerDrainPair(creep: Creep, targetRoom: string, partnerConfi
       publish(state, attacker, healer);
       return true;
     }
+    // 开放地形或塔已被耗至低威胁（全部可补能塔贴脸齐射 + 房内敌军总火力仍可永动扛住）时，
+    // 解除出口耗塔锁，直接转入本代常规 T3 突击（若后续受损/失联会由 activeDrainTactic 自动回退）。
+    if (strictT3 && sustain && !state.wallGap && !brokenArmor
+        && state.enteredAt !== undefined && Game.time - state.enteredAt >= 15) {
+      const closeTowerRaw = potential.reduce((sum, tower) => sum + towerPowerAt(tower, tower.pos), 0);
+      const roomHostileRaw = room.find(FIND_HOSTILE_CREEPS).reduce((sum, hostile) => {
+        if (hostile.owner.username === "Source Keeper") return sum;
+        let power = 0;
+        for (const part of hostile.body ?? []) {
+          if (part.hits <= 0) continue;
+          const boost = part.boost ? (BOOSTS[part.type] as Record<string, { attack?: number; rangedAttack?: number }>)[part.boost] : undefined;
+          if (part.type === ATTACK) power += ATTACK_POWER * (boost?.attack ?? 1);
+          else if (part.type === RANGED_ATTACK) power += RANGED_ATTACK_POWER * (boost?.rangedAttack ?? 1);
+        }
+        return sum + power;
+      }, 0);
+      if (sustain.sustainable(closeTowerRaw + roomHostileRaw)) {
+        state.assault = true;
+      }
+    }
     state.blocker = undefined;
     publish(state, attacker, healer);
     return false;

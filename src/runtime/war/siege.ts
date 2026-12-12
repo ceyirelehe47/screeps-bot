@@ -8,10 +8,12 @@ import { selectLeastLoadedSpawn } from "@/runtime/spawnHelpers";
 import { canStartOutboundMission } from "@/runtime/outboundMissionPolicy";
 import { canContinueWarMission, canReinforceGuardedSiege } from "./outbound";
 import {
+  disableTaskProduction,
   enqueueConfig,
   getSpawnsForRoom,
   isConfigQueuedInSpawns,
   isConfigSpawning,
+  releaseWarBoosts,
   transitionWarTaskTerminal,
   upsertWarConfig,
 } from "./production";
@@ -129,6 +131,15 @@ export function runSiegeCampaign(task: WarTask): void {
   const target = Game.rooms[task.targetRoom];
   task.order = target ? "engage" : "observe";
   if (!target || isDue("siege-observe:"+task.targetRoom, 10)) requestCombatObservation(task.targetRoom);
+  if (target?.controller?.safeMode) {
+    // 敌房开启安全模式时立即停产并归还强化实验室，避免持续消耗资源撞安全模式。
+    disableTaskProduction(task);
+    releaseWarBoosts(task);
+    task.order = "confirm";
+    task.failReason = "target_safe_mode";
+    return;
+  }
+  if (task.failReason === "target_safe_mode") delete task.failReason;
   const noSpawns = target && !target.find(FIND_HOSTILE_SPAWNS).length;
   if (noSpawns && hasGarrison(task)) {
     // 让驻军处理暴露建筑，只在仍有威胁或功能建筑被保护时继续攻坚。

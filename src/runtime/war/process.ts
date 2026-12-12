@@ -98,6 +98,15 @@ export function processTask(task: WarTask): void {
   }
   refreshRoute(task);
   const room = Game.rooms[task.targetRoom];
+  if (room?.controller?.safeMode && !isPatrolTask(task)) {
+    disableTaskProduction(task);
+    releaseWarBoosts(task);
+    clearControllerAttackConfig(task);
+    task.order = "confirm";
+    task.failReason = "target_safe_mode";
+    return;
+  }
+  if (task.failReason === "target_safe_mode") delete task.failReason;
   if (room) selectAutomaticTactic(task, room);
   if (!room) {
     task.order = "observe";

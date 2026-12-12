@@ -17,6 +17,8 @@ import { type CreepConfig } from "@/types/system";
 import { CONTROLLER_ATTACKER_QUEUE_INTERVAL, T3_ATTACKER_BOOSTS, T3_DUO_BOOST_AMOUNTS, T3_HEALER_BOOSTS } from "./constants";
 import { type WarGenerationState, type WarRole, type WarStatus, type WarTask, type WarTaskAssetReleaseOptions, type WarTaskAssetReleaseResult, ensureConfigStore, getConfigName, getControllerAttackConfigName, getGenerationBoostTaskId, getGenerationConfigName, getLegacyWarBoostTaskId, getLiveCreepsByConfig, getTaskConfigNames, isPatrolTask, sameArray } from "./store";
 
+import { isExitTile } from "@/movement/common";
+import { guardConfigName } from "./garrisonPolicy";
 import { onWarEntry, setTaskStatus } from "./fsm";
 
 export function upsertWarConfig(name: string, next: CreepConfig): void {
@@ -268,6 +270,18 @@ export function inferControllerAttackerQueuedAt(creep: Creep): number | undefine
 export function ensureControllerAttackConfig(task: WarTask): void {
   if (Object.values(Memory.cfg?.warRebuildWatch ?? {}).some(watch => watch.sharedSquad
     && watch.sourceRoom === task.sourceRoom && watch.targetRooms.includes(task.targetRoom))) return;
+  // 已激活驻军的目标房，在驻军进房站稳前禁止无护卫 CLAIM 抢占母房能量与 Spawn 队列。
+  const garrisonPost = Memory.runtime?.warGarrisons?.[task.targetRoom];
+  if (garrisonPost?.activatedAt !== undefined) {
+    const guardName = guardConfigName(garrisonPost.sourceRoom, task.targetRoom);
+    const guardOnPost = getLiveCreepsByConfig(guardName).some(
+      (creep) => !creep.spawning && creep.room.name === task.targetRoom && !isExitTile(creep.pos),
+    );
+    if (!guardOnPost) {
+      clearControllerAttackConfig(task);
+      return;
+    }
+  }
   const configName = getControllerAttackConfigName(task);
   const encodedRoute = task.routeRooms?.join("|") || "";
   const store = ensureConfigStore();

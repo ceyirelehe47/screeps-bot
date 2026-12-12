@@ -49,7 +49,8 @@ function runSiegeUnit(creep: Creep, target: string, route: string): boolean {
   }
   const wing = Math.floor((creep.memory._siegeReliefSlot ?? siegeSlot(creep)) / 4);
   const staging = task.siegeStagingRoom ?? task.routeRooms?.[task.routeRooms.length - 2] ?? task.sourceRoom;
-  const launched = (creep.memory._siegeSlot !== undefined || creep.memory._siegeReliefSlot !== undefined) && task.siegeWings?.[wing];
+  const safeModeHold = !!Game.rooms[target]?.controller?.safeMode;
+  const launched = !safeModeHold && (creep.memory._siegeSlot !== undefined || creep.memory._siegeReliefSlot !== undefined) && task.siegeWings?.[wing];
   if (creep.getActiveBodyparts(HEAL)) {
     const injured = creep.pos
       .findInRange(FIND_MY_CREEPS, 1)

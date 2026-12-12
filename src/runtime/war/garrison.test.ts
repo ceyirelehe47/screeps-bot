@@ -1,4 +1,5 @@
 import { chooseWarOrder } from "./campaign";
+import { ensureControllerAttackConfig } from "./production";
 import { spawnProfiles } from "@/config/spawnProfiles";
 import { runSiegeCampaign } from "./siege";
 import { admitWarTasks } from "./admission";
@@ -416,4 +417,27 @@ it("短时塔消失后有武装单位时，已接管的补剿不重复派 CLAIM�
   expect(chooseWarOrder(rebuild, room)).toBe("engage");
   expect(chooseWarOrder({ ...rebuild, createdAt: Game.time + 1 }, room)).toBe("suppress");
   expect(chooseWarOrder(rebuild, station(target))).toBe("suppress");
+});
+
+it("已激活驻军尚未进房站稳时，不派 controllerAttacker 抢占母房 Spawn 队列，驻军到岗后恢复", () => {
+  step(20);
+  const spawn = Game.spawns.home = { name: "home", room: Game.rooms[home],
+    memory: { spawnList: [key] } } as unknown as StructureSpawn;
+  const campaign = { ...task(target), sourceRoom: home, routeRooms: [home, target] };
+  ensureControllerAttackConfig(campaign);
+  expect(spawn.memory.spawnList).toEqual([key]);
+  expect(Memory.data!.creepConfigs![`${home}:war:${target}:controllerAttacker:0`]).toBeUndefined();
+
+  Game.creeps.guardOnPost = {
+    name: "guardOnPost",
+    spawning: false,
+    room: Game.rooms[target],
+    pos: { x: 25, y: 25, roomName: target },
+    memory: { role: "warGuard", configName: key },
+  } as unknown as Creep;
+  Memory.creeps.guardOnPost = Game.creeps.guardOnPost.memory;
+  Game.time++;
+  reset();
+  ensureControllerAttackConfig(campaign);
+  expect(spawn.memory.spawnList[0]).toBe(`${home}:war:${target}:controllerAttacker:0`);
 });

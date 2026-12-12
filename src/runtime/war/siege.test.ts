@@ -1,5 +1,6 @@
 import * as observation from "./observation";
-import { shouldUseSiege, limitReinforcementBoosts, needsSiegeSuccessor, refreshSiegeApproach } from "./siege";
+import { shouldUseSiege, limitReinforcementBoosts, needsSiegeSuccessor, refreshSiegeApproach, runSiegeCampaign } from "./siege";
+import { processTask } from "./process";
 import type { WarTask } from "./store";
 import { getBoostPartType } from "../boostParts";
 import { reinforcementBody, assembleSiegeWings, SIEGE_BODIES, SIEGE_BOOSTS, SIEGE_SLOTS } from "./siegeRoster";
@@ -209,4 +210,81 @@ it("反复重放的空 Spawn 工地无人施工时不追，有施工能力时只
   expect(siegeSiteResponder(room,site,"campaign")).toBe(units[3]);
   spawns.push({} as StructureSpawn);
   expect(siegeSiteResponder(room,site,"campaign")).toBeUndefined();
+});
+
+it("目标房开启安全模式时，即使仍有敌方 Spawn，围城与双人队也立即停产并释放强化实验室", () => {
+  const safeTarget = "E2N54";
+  const home = order.sourceRoom;
+  const oldTarget = Game.rooms[safeTarget];
+  const oldHome = Game.rooms[home];
+  const oldSpawns = Game.spawns;
+  const g = global as unknown as { Memory: Memory };
+  const oldMem = g.Memory;
+  try {
+    g.Memory = {
+      data: {
+        creepConfigs: {
+          [`${home}:war:${safeTarget}:siegeUnit:0`]: { role: "siegeUnit", roomName: home, args: [safeTarget] },
+        },
+        war: {},
+      },
+      runtime: {
+        powerBankBoost: {
+          [`war:${home}:${safeTarget}`]: {
+            taskId: `war:${home}:${safeTarget}`,
+            sourceRoomName: home,
+            labs: { lab1: { labId: "lab1", compound: RESOURCE_CATALYZED_GHODIUM_ALKALIDE } },
+          },
+        },
+      },
+      cfg: {},
+      creeps: {},
+    } as unknown as Memory;
+    const spawn = { name: "Spawn1", room: { name: home }, memory: { spawnList: [`${home}:war:${safeTarget}:siegeUnit:0`] } } as unknown as StructureSpawn;
+    Game.spawns = { Spawn1: spawn };
+    Game.rooms[home] = {
+      name: home,
+      controller: { my: true, level: 8 },
+      storage: { store: createMockStore({ energy: 300000 }) },
+      energyCapacityAvailable: 12900,
+      find: (kind: FindConstant) => kind === FIND_MY_SPAWNS ? [spawn] : [],
+    } as unknown as Room;
+    Game.rooms[safeTarget] = {
+      name: safeTarget,
+      controller: { owner: { username: "opponent" }, level: 8, safeMode: 18000 },
+      find: (kind: FindConstant) => kind === FIND_HOSTILE_SPAWNS ? [{ structureType: STRUCTURE_SPAWN }] : [],
+    } as unknown as Room;
+
+    const siegeTask: WarTask = {
+      ...order,
+      targetRoom: safeTarget,
+      squad: "siege",
+      status: "staging",
+      boostLabs: ["lab1"],
+      boostStatus: "preparing",
+    };
+    runSiegeCampaign(siegeTask);
+    expect(siegeTask.failReason).toBe("target_safe_mode");
+    expect(siegeTask.order).toBe("confirm");
+    expect(siegeTask.boostLabs).toEqual([]);
+    expect(Memory.runtime?.powerBankBoost?.[`war:${home}:${safeTarget}`]).toBeUndefined();
+    expect(spawn.memory.spawnList).toEqual([]);
+
+    const duoTask: WarTask = {
+      ...order,
+      targetRoom: safeTarget,
+      squad: "t3Duo",
+      status: "clearing",
+      boostLabs: ["lab2"],
+    };
+    processTask(duoTask);
+    expect(duoTask.failReason).toBe("target_safe_mode");
+    expect(duoTask.order).toBe("confirm");
+    expect(duoTask.boostLabs).toEqual([]);
+  } finally {
+    if (oldTarget) Game.rooms[safeTarget] = oldTarget; else delete Game.rooms[safeTarget];
+    if (oldHome) Game.rooms[home] = oldHome; else delete Game.rooms[home];
+    Game.spawns = oldSpawns;
+    g.Memory = oldMem;
+  }
 });

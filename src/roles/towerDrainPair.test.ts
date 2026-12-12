@@ -1067,4 +1067,44 @@ describe("towerDrainDuo 公共战术门", () => {
     expect(attacker.attack).not.toHaveBeenCalled();
     expect(moveToTargetRoom).not.toHaveBeenCalled();
   });
+
+  it("开放房内 T3 稳住 15 tick 且全部在火塔贴脸齐射与守军总伤仍可持续扛住时，自动切入常规 T3 突击；6 座满能塔不误切", () => {
+    const lowThreatTowers = [
+      tower("live1", 800, 20, 12),
+      tower("live2", 600, 35, 30),
+      tower("empty1", 0, 32, 30),
+      tower("empty2", 0, 34, 31),
+    ];
+    const { attacker, healer } = t3Pair(false, lowThreatTowers);
+    attacker.pos = new MockPos(3, 1, TARGET) as unknown as RoomPosition;
+    healer.pos = new MockPos(4, 1, TARGET) as unknown as RoomPosition;
+    attacker.memory._warTowerDrain = {
+      ...state("breaching"),
+      strictT3: true,
+      attackerEntry: { x: 3, y: 0 },
+      healerEntry: { x: 4, y: 0 },
+      exitDirection: TOP,
+      enteredAt: Game.time - 20,
+    };
+    healer.memory._warTowerDrain = { ...attacker.memory._warTowerDrain };
+    expect(runTowerDrainPair(attacker, TARGET, GREEN_CONFIG, true)).toBe(false);
+    expect(attacker.memory._warTowerDrain?.assault).toBe(true);
+    expect(activeDrainTactic(attacker, "t3TowerDrainDuo")).toBeUndefined();
+
+    const fullSixTowers = Array.from({ length: 6 }, (_, i) => tower(`full${i}`, 1000, 30, 15 + i));
+    const heavy = t3Pair(false, fullSixTowers);
+    heavy.attacker.pos = new MockPos(3, 1, TARGET) as unknown as RoomPosition;
+    heavy.healer.pos = new MockPos(4, 1, TARGET) as unknown as RoomPosition;
+    heavy.attacker.memory._warTowerDrain = {
+      ...state("breaching"),
+      strictT3: true,
+      attackerEntry: { x: 3, y: 0 },
+      healerEntry: { x: 4, y: 0 },
+      exitDirection: TOP,
+      enteredAt: Game.time - 20,
+    };
+    heavy.healer.memory._warTowerDrain = { ...heavy.attacker.memory._warTowerDrain };
+    runTowerDrainPair(heavy.attacker, TARGET, GREEN_CONFIG, true);
+    expect(heavy.attacker.memory._warTowerDrain?.assault).toBeUndefined();
+  });
 });
