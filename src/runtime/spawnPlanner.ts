@@ -11,7 +11,7 @@ import { getPlannedSourceContainerPos } from "@/runtime/roomPlannerConstruction"
 import { getCreepConfigService, getMemoryService, getTickContextService } from "@/runtime/runtimeServices";
 import { getSafeZone } from "@/runtime/safeZone";
 import { isInsideSafeZone } from "@/runtime/safeZoneHelpers";
-import { isRcl8MaintenanceUpgraderConfig } from "@/runtime/upgraderPolicy";
+import { isRcl8MaintenanceUpgraderConfig, isSelfBoostUpgraderConfig } from "@/runtime/upgraderPolicy";
 import { getPowerBankConfigName, POWER_BANK_STATUS } from "@/runtime/powerBankConstants";
 import { canExecuteSpawnRequest } from "@/runtime/spawnRequestOwners";
 import { reconcileSpawnQueueOwnership } from "@/runtime/spawnQueueOwnership";
@@ -566,7 +566,7 @@ function shouldQueueConfig(
   }
 
   if (config.role === "upgrader" || config.role === "hubUpgrader") {
-    if (!isRcl8MaintenanceUpgraderConfig(configName, config)) {
+    if (!isRcl8MaintenanceUpgraderConfig(configName, config) && !isSelfBoostUpgraderConfig(configName, config)) {
       return false;
     }
     return shouldPreSpawnUpgrader(estimateSpawn, configName, context);

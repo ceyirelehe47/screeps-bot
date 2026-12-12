@@ -17,7 +17,6 @@ import {
   peekWorkerTasksByRoom,
   refreshWorkerTasks,
 } from "@/runtime/workerTaskPool";
-import { resetRuntimeServices } from "@/runtime/runtimeServices";
 import { isDefenseMode } from "@/runtime/defenseMode";
 import { getSafeZone } from "@/runtime/safeZone";
 import type { WorkerTask } from "@/types/system";
@@ -155,7 +154,7 @@ describe("workerTaskPool", () => {
       clearWorkerTaskBoardForTest();
       for (let i = 0; i < 3; i++) {
         Game.time += 1;
-        resetRuntimeServices();
+        delete (global as typeof global & { __runtimeServices?: unknown }).__runtimeServices;
         refreshWorkerTasks();
         if (Object.keys(peekWorkerTasksByRoom(room.name)).length > 0) break;
       }

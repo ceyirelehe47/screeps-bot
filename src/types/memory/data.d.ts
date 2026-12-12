@@ -33,6 +33,8 @@ declare global {
         createdAt: number;
         updatedAt: number;
         maintenance?: true;
+        boostedUpgrade?: true;
+        boostCompound?: ResourceConstant;
       }
     >;
     marketSaleAutomation?: {

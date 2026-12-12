@@ -154,7 +154,7 @@ function scenario(
   } as unknown as GameMap;
   const calls: NativeCall[] = [];
   const search = jest.fn((origin: RoomPosition, goal: { pos: RoomPosition; range: number }, options: NativeSearchOptions) => {
-    expect(options.maxOps).toBe(6_000);
+    expect(options.maxOps).toBe(16_000);
     const incomplete = failure(origin, goal.pos);
     calls.push({ tick: Game.time, origin, goal: goal.pos, plainCost: options.plainCost!, incomplete });
     const path = incomplete ? [] : nativePath(origin, goal.pos, goal.range);
@@ -163,7 +163,7 @@ function scenario(
     for (const roomName of new Set([origin.roomName, ...path.map((step) => step.roomName)])) {
       if (options.roomCallback?.(roomName) === false) throw new Error(`fixture native escaped route: ${roomName}`);
     }
-    return { path, incomplete, ops: incomplete ? 6_000 : path.length, cost: path.length };
+    return { path, incomplete, ops: incomplete ? 16_000 : path.length, cost: path.length };
   });
   Object.assign(global, { PathFinder: { CostMatrix: ClearMatrix, search } });
   (jest.requireMock("@/movement/routing") as { getCachedStaticTravelMatrix: jest.Mock })

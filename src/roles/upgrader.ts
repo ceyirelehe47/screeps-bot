@@ -16,7 +16,6 @@ function getActiveController(roomName: string | undefined, creep: Creep): Struct
   const task = Memory.data?.manualUpgraders?.[roomName];
   const config = getCreepConfigService().get(configName);
   if (
-    task?.maintenance !== true ||
     creep.memory.configName !== configName ||
     config?.role !== "upgrader" ||
     config.roomName !== roomName
@@ -24,8 +23,14 @@ function getActiveController(roomName: string | undefined, creep: Creep): Struct
     return null;
   }
   const controller = Game.rooms[roomName]?.controller;
-  if (!controller || !isDedicatedUpgraderControllerRunnable(controller)) return null;
-  return controller;
+  if (!controller?.my) return null;
+  if (task?.maintenance === true) {
+    return isDedicatedUpgraderControllerRunnable(controller) ? controller : null;
+  }
+  if (task?.boostedUpgrade === true) {
+    return controller.level < 8 && !controller.upgradeBlocked ? controller : null;
+  }
+  return null;
 }
 
 function findControllerEnergySource(creep: Creep, controller: StructureController): ControllerEnergySource | null {
@@ -89,8 +94,8 @@ export function controllerUpgraderRole(getController: (creep: Creep) => Structur
   };
 }
 
-export const upgraderRole: RoleFactory = (roomName?: string, boostTaskId?: string) => ({
+export const upgraderRole: RoleFactory = (roomName?: string, boostTaskId?: string, boostCompound?: string) => ({
   ...controllerUpgraderRole(creep => getActiveController(roomName, creep)),
   prepare: creep => getActiveController(roomName, creep)
-    ? prepareOptionalCombatBoost(creep, boostTaskId, RESOURCE_CATALYZED_GHODIUM_ACID) : true,
+    ? prepareOptionalCombatBoost(creep, boostTaskId, boostCompound || RESOURCE_CATALYZED_GHODIUM_ACID) : true,
 });

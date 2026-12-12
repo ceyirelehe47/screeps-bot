@@ -89,14 +89,14 @@ function world() {
   const search = jest.fn((origin: RoomPosition, goal: { pos: RoomPosition; range: number }, options: {
     maxOps: number; plainCost: number; roomCallback: (roomName: string) => CostMatrix | false;
   }) => {
-    expect(options.maxOps).toBe(6000);
+    expect(options.maxOps).toBe(16000);
     calls.push({ tick: Game.time, room: goal.pos.roomName, sourceX: origin.x, plainCost: options.plainCost });
     const incomplete = origin.roomName !== "E6N60" && goal.pos.roomName !== "E6N60";
     const path = incomplete ? [] : nativePath(origin, goal.pos);
     for (const name of new Set([origin.roomName, ...path.map(p => p.roomName)])) {
       expect(options.roomCallback(name)).not.toBe(false);
     }
-    return { path, incomplete, ops: incomplete ? 6000 : path.length, cost: path.length };
+    return { path, incomplete, ops: incomplete ? 16000 : path.length, cost: path.length };
   });
   Object.assign(global, { PathFinder: { CostMatrix: ClearMatrix, search } });
   const loadHarvest = () => {

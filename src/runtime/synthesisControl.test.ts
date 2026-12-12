@@ -965,6 +965,7 @@ it("合成防乒乓：同缺该原料的两个 loading 房间不互抢原料，�
   resetRuntimeServices(); clearCarrierTaskBoardForTest();
   Game.time = cadenceTick(1000);
   Game.creeps = {};
+  Game.market = { calcTransactionCost: jest.fn(() => 10) } as unknown as Game["market"];
   Memory.data = {};
   Memory.cfg = {
     synthesisControl: {

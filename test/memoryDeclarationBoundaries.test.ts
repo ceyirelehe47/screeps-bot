@@ -110,7 +110,8 @@ const MEMORY_BRANCHES = {
     interfaceName: "ScreepsMemoryData",
     // war 的持久化契约统一归属 WarTask，兼容性由下方探针验证。
     // roomPlanner 的控制器 Link 交接失败时记录下次尝试 tick。
-    schemaFingerprint: "36dd818b2e451774d78e673d9c8f8bfa82fb5c983607a3387ffb69cc4f308ddd",
+    // manualUpgraders 新增非 8 级房自 boost 升级标志与化合物字段。
+    schemaFingerprint: "4dd5e6e77f298728d4b1787206e478727290706301d7028124420ac15b9db164",
     imports: [
       "@/runtime/market/state:CompactMarketState",
       "@/runtime/depositHarvest:DepositHarvestTask",

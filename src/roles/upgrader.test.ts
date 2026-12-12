@@ -95,4 +95,24 @@ describe("upgraderRole", () => {
     expect(upgraderRole("E4N58").target(creep)).toBe(false);
     expect(creep.upgradeController).not.toHaveBeenCalled();
   });
+
+  it("runs a self-boosted RCL7 upgrader with its configured upgrade boost compound", () => {
+    const room = createRoom([], 7);
+    Game.rooms.E4N58 = room;
+    Memory.data!.manualUpgraders!.E4N58 = {
+      createdAt: Game.time,
+      updatedAt: Game.time,
+      boostedUpgrade: true,
+      boostCompound: RESOURCE_GHODIUM_ACID,
+    };
+    getCreepConfigService().patch("E4N58:upgrader:0", {
+      args: ["E4N58", "upgrader:E4N58", RESOURCE_GHODIUM_ACID],
+    });
+    const creep = createCreep(room, 100);
+
+    expect(upgraderRole("E4N58", "upgrader:E4N58", RESOURCE_GHODIUM_ACID).prepare?.(creep)).toBe(false);
+    expect(mockedPrepareBoost).toHaveBeenCalledWith(creep, "upgrader:E4N58", RESOURCE_GHODIUM_ACID);
+    expect(upgraderRole("E4N58", "upgrader:E4N58", RESOURCE_GHODIUM_ACID).target(creep)).toBe(false);
+    expect(creep.upgradeController).toHaveBeenCalledWith(room.controller);
+  });
 });
