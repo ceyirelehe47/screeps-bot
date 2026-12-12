@@ -7,6 +7,7 @@ import {
   computeTOUGHSustainability,
   computeTimeToKill,
   derivePowerBankTierProfile,
+  getPowerBankTravelRejections,
   planPowerBankTimeline,
   selectBodyTier,
   type ViabilityInput,
@@ -30,6 +31,32 @@ describe("powerBankViability", () => {
 
   it.each([{ travel: 307, viable: true }, { travel: 308, viable: false }])("完整战斗与余量的寿命边界 travel=$travel", ({ travel, viable }) => {
     expect(assessViability(distantInput(travel)).viable).toBe(viable);
+  });
+
+  it("乐观下界在寿命刚好耗尽时拒绝，击破恰好赶上衰减时仍需测路", () => {
+    const profile = derivePowerBankTierProfile(8)!;
+    const check = (travel: number, decay: number) =>
+      getPowerBankTravelRejections(profile, 2_000_000, 4, travel, decay);
+    expect(check(307, 1569)).toEqual([]);
+    expect(check(308, 1570)).toEqual(["insufficient_combat_ttl"]);
+    expect(check(307, 1568)).toEqual(["decay_too_soon"]);
+    expect(check(374, 1550)).toEqual(["insufficient_combat_ttl", "decay_too_soon"]);
+    expect(getPowerBankTravelRejections(profile, 1_600_000, 4, 374, 1550)).toEqual([]);
+  });
+
+  it.each([[6, 2190], [7, 5600], [8, 12900]] as const)("RCL%s 的预判拒绝原因都可由完整时间线证明", (tier, energyCapacity) => {
+    const profile = derivePowerBankTierProfile(tier)!;
+    for (const hits of [100_000, 1_600_000, 2_000_000]) {
+      for (const travel of [0, 200, 307, 308, 480]) {
+        for (const ticksToDecay of [900, 1500, 5000]) {
+          const rejected = getPowerBankTravelRejections(profile, hits, 4, travel, ticksToDecay);
+          for (const spawnReadyIn of [[0], [0, 0], [0, 28, 100], [100, 40]]) {
+            const result = assessViability({ ...distantInput(travel, hits), energyCapacity, ticksToDecay, spawnReadyIn });
+            for (const reason of rejected) expect(result.reasons).toContain(reason);
+          }
+        }
+      }
+    }
   });
 
   it("按实际Bank血量而非固定房数收口：同一路线低血量可采，近处超长战斗拒绝", () => {

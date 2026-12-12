@@ -66,7 +66,9 @@ function world() {
   const targets: Array<{ task: PowerBankHarvestTask; bank: StructurePowerBank; room: Room }> = [];
   for (let i = 0; i < 9; i++) {
     const target = i === 8 ? "E6N60" : `W${i + 1}N50`;
-    const bank = createMockPowerBank({ id: `bank-${i}`, roomName: target, x: 12, y: 32, power: 6307 });
+    // 远处的八个干扰项用残血 Bank，确保仍进入真实测路预算竞争，不能被寿命下界提前排除。
+    const bank = createMockPowerBank({ id: `bank-${i}`, roomName: target, x: 12, y: 32, power: 6307,
+      hits: i === 8 ? 2_000_000 : 500_000 });
     const room = { name: target, find: (type: FindConstant) => type === FIND_STRUCTURES ? [bank] :
       type === FIND_HOSTILE_CREEPS && target === "E6N60" && threat ? [{}] : [] } as unknown as Room;
     Game.rooms[target] = room;

@@ -273,6 +273,29 @@ export function computeTimeToKill(
   return Math.ceil(bankHits / (dpsPerAttacker * activeAttackers));
 }
 
+/**
+ * 仅淘汰乐观下界已超时的来源。假设两座空闲 Spawn 同时开始：
+ * 最晚完成时间至少是较长的孵化时间，最早成员至少等待两者的差值。
+ * 队列、单 Spawn 串行、绕路和疲劳都只会增加开销。通过仍需完整测路。
+ */
+export function getPowerBankTravelRejections(
+  profile: PowerBankTierProfile, hits: number, freeTiles: number, minTravel: number, ticksToDecay: number,
+): string[] {
+  const ttk = computeTimeToKill(hits, profile.dpsPerAttacker, freeTiles);
+  if (!Number.isFinite(ttk)) return ["cannot_reach_bank"];
+  const attackSpawn = profile.attacker.spawnTime;
+  const healSpawn = profile.healer.spawnTime;
+  const duration = DEFAULT_BOOST_PREP_TIME + minTravel + ttk;
+  const reasons: string[] = [];
+  if (Math.abs(attackSpawn - healSpawn) + duration + POWER_BANK_COMBAT_TTL_MARGIN >= CREEP_LIFE_TIME) {
+    reasons.push("insufficient_combat_ttl");
+  }
+  if (Math.max(attackSpawn, healSpawn) + DEFAULT_RENEWAL_TIME + duration > ticksToDecay) {
+    reasons.push("decay_too_soon");
+  }
+  return reasons;
+}
+
 export function computeHaulerCount(power: number, haulerCapacity: number): number {
   if (power <= 0) return 0;
   if (haulerCapacity <= 0) return Infinity;

@@ -7,7 +7,10 @@ import { countBoostableParts, getBoostPartType } from "@/runtime/boostParts";
 import { canStartOutboundMission, fixedBodyExceedsCapacity } from "@/runtime/outboundMissionPolicy";
 import { predictPowerBankRecovery, predictPowerBankFinishTicks, powerBankAttackSustainable } from "@/runtime/powerBankCapability";
 import { POWER_BANK_STATUS, POWER_BANK_BODY_TIERS, POWER_BANK_BOOST_REQUIREMENTS, POWER_BANK_MAX_ROUTE_ROOMS, POWER_BANK_MAX_HIGHWAY_APPROACH, getPowerBankConfigName, isPowerBankSearchRoom } from "@/runtime/powerBankConstants";
-import { POWER_BANK_ROOM_TRAVEL_TICKS, POWER_BANK_COMBAT_TTL_MARGIN, derivePowerBankTierProfile, planPowerBankTimeline, selectBodyTier, assessViability, type PowerBankTierProfile } from "@/runtime/powerBankViability";
+import {
+  POWER_BANK_ROOM_TRAVEL_TICKS, POWER_BANK_COMBAT_TTL_MARGIN, derivePowerBankTierProfile,
+  getPowerBankTravelRejections, planPowerBankTimeline, selectBodyTier, assessViability, type PowerBankTierProfile,
+} from "@/runtime/powerBankViability";
 import { findBestDonorRoom, prepareBoosts, releaseBoostLabs, type BoostPrepResult } from "@/runtime/powerBankBoost";
 import { getActivePowerBankBoostLabIds, getAssignedPowerBankBoostLabId, getPowerBankBoostPrep } from "@/runtime/powerBankBoostMemory";
 import { cleanupStaleDiscoveries, ensureDiscoveryStore } from "@/runtime/powerBankDiscovery";
@@ -532,27 +535,30 @@ function getPowerReceivingHeadroom(room: Room): number {
   return getStructurePowerHeadroom(room.terminal) + getStructurePowerHeadroom(room.storage);
 }
 
-function getSpawnReadyIn(roomName: string): number[] {
-  return measureSampledCpuPhase("source.spawnQueue", () => getSpawnReadyInImpl(roomName));
+function getActiveSourceSpawns(roomName: string): StructureSpawn[] {
+  return measureSampledCpuPhase("context.spawns", () => getTickContextService().getSpawnsByRoom(roomName))
+    .filter(isSpawnActive);
 }
 
-function getSpawnReadyInImpl(roomName: string): number[] {
+function getSpawnReadyIn(spawns: readonly StructureSpawn[]): number[] {
+  return measureSampledCpuPhase("source.spawnQueue", () => getSpawnReadyInImpl(spawns));
+}
+
+function getSpawnReadyInImpl(spawns: readonly StructureSpawn[]): number[] {
   const configStore = getConfigStore();
-  return measureSampledCpuPhase("context.spawns", () => getTickContextService().getSpawnsByRoom(roomName))
-    .filter(isSpawnActive)
-    .map((spawn) => {
-      let readyIn = spawn.spawning?.remainingTime ?? 0;
-      for (const configName of spawn.memory.spawnList ?? []) {
-        const config = configStore[configName];
-        const bodyLength = config?.body?.length ?? (
-          config
-            ? spawnProfiles[config.role](spawn.room).length
-            : 50
-        );
-        readyIn += bodyLength * CREEP_SPAWN_TIME;
-      }
-      return readyIn;
-    });
+  return spawns.map((spawn) => {
+    let readyIn = spawn.spawning?.remainingTime ?? 0;
+    for (const configName of spawn.memory.spawnList ?? []) {
+      const config = configStore[configName];
+      const bodyLength = config?.body?.length ?? (
+        config
+          ? spawnProfiles[config.role](spawn.room).length
+          : 50
+      );
+      readyIn += bodyLength * CREEP_SPAWN_TIME;
+    }
+    return readyIn;
+  });
 }
 
 interface PowerBankSourceCandidate {
@@ -598,9 +604,9 @@ function evaluateSourceCandidates(task: PowerBankHarvestTask): PowerBankSourceEv
     if (index && index.length > 0) {
       const indexed = evaluateSourceCandidatesImpl(task, index);
       if (indexed.candidates.length > 0 || indexed.pendingRetryAt !== undefined) return { ...indexed, mode: "index" };
-      // 索引前 K 个来源全部不合格（RESERVE、Lab 占用、资源不足…）时回退全量评估，
-      // 不能因为索引只存前 K 个就直接判任务失败。
-      const fallback = evaluateSourceCandidatesImpl(task);
+      // 本次同步调用中，索引来源已经全部明确拒绝且没有待重试项。
+      // 回退只需补查其余房间，避免用尽测路名额后把已拒来源改记为预算等待。
+      const fallback = evaluateSourceCandidatesImpl(task, undefined, new Set(index.map(item => item.room)));
       return {
         ...fallback,
         rejectionReasons: [...new Set([...indexed.rejectionReasons, "index_exhausted", ...fallback.rejectionReasons])],
@@ -611,7 +617,9 @@ function evaluateSourceCandidates(task: PowerBankHarvestTask): PowerBankSourceEv
   });
 }
 
-function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readonly PowerBankSourceIndexEntry[]): {
+function evaluateSourceCandidatesImpl(
+  task: PowerBankHarvestTask, index?: readonly PowerBankSourceIndexEntry[], rejected?: ReadonlySet<string>,
+): {
   candidates: PowerBankSourceCandidate[];
   rejectionReasons: string[];
   pendingRetryAt?: number;
@@ -664,7 +672,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
 
   // 只做房间级安全路线与来源基本资格预评估。先尝试近来源，防止每 tick
   // 重测靠前的远来源，把有限 PF 配额耗尽后永远到不了已可行的近来源。
-  const sourceRoutes: Array<{ room: Room; routeRooms: string[]; allowedRooms: string[]; avoidRooms: readonly string[];
+  const sourceRoutes: Array<{ room: Room; spawns: StructureSpawn[]; routeRooms: string[]; allowedRooms: string[]; avoidRooms: readonly string[];
     estimate: number; order: number }> = [];
   measureSampledCpuPhase("source.routes", () => {
     const myRooms = measureSampledCpuPhase("context.myRooms", () => getTickContextService().getMyRooms());
@@ -677,7 +685,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
         else rejectionReasons.push(`${item.room}:not_owned`);
       }
     } else {
-      rooms.push(...myRooms);
+      for (const room of myRooms) if (!rejected?.has(room.name)) rooms.push(room);
     }
     for (const [order, room] of rooms.entries()) {
       if (!room.controller || room.controller.level < 6) {
@@ -688,8 +696,8 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
         rejectionReasons.push(`${room.name}:outbound_blocked`);
         continue;
       }
-      if (!measureSampledCpuPhase("context.spawns", () => getTickContextService().getSpawnsByRoom(room.name))
-        .some(isSpawnActive)) {
+      const spawns = getActiveSourceSpawns(room.name);
+      if (spawns.length === 0) {
         rejectionReasons.push(`${room.name}:no_active_spawn`);
         continue;
       }
@@ -724,7 +732,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       }
       const avoidSet = new Set(danger.avoidRooms);
       const allowedRooms = measureSampledCpuPhase("route.expand", () => expandPowerBankCorridor(routeRooms, avoidSet));
-      sourceRoutes.push({ room, routeRooms, allowedRooms, avoidRooms: danger.avoidRooms,
+      sourceRoutes.push({ room, spawns, routeRooms, allowedRooms, avoidRooms: danger.avoidRooms,
         estimate: estimateFor(room.name, routeRooms), order });
     }
     sourceRoutes.sort((left, right) => index
@@ -732,18 +740,14 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       : left.estimate - right.estimate || left.room.name.localeCompare(right.room.name));
   });
 
-  for (const { room, routeRooms, allowedRooms, avoidRooms, estimate } of sourceRoutes) {
+  const ticksToDecay = Math.max(0, (task.bankExpiresAt ?? (Game.time + task.ticksToDecay)) - Game.time);
+  const bankPos = new RoomPosition(task.bankPos.x, task.bankPos.y, task.targetRoom);
+  for (const { room, spawns, routeRooms, allowedRooms, avoidRooms, estimate } of sourceRoutes) {
     if (!canMeasurePowerBankTravelThisTick() || !hasPlanningCpuHeadroom()) {
       pendingRetryAt = Math.min(pendingRetryAt ?? Infinity, Game.time + 1);
       pendingSources.push({ roomName: room.name, estimate, kind: "budget" });
       rejectionReasons.push(`${room.name}:pending_budget`);
       break;
-    }
-
-    const spawnReadyIn = getSpawnReadyIn(room.name);
-    if (spawnReadyIn.length === 0) {
-      rejectionReasons.push(`${room.name}:no_active_spawn`);
-      continue;
     }
 
     const tierResult = selectBodyTier(creepEnergyCapacity(room));
@@ -755,6 +759,13 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
     const profile = derivePowerBankTierProfile(tier);
     if (!profile) {
       rejectionReasons.push(`${room.name}:invalid_tier`);
+      continue;
+    }
+    // 取最近出生点的理想行程；未经测量的估计不能进入排序或写入任务。
+    const minTravel = Math.min(...spawns.map(spawn => spawn.pos ? minimumRemainingTravel(spawn.pos, bankPos) : 0));
+    const timingReasons = getPowerBankTravelRejections(profile, task.hits, task.freeTiles, minTravel, ticksToDecay);
+    if (timingReasons.length > 0) {
+      rejectionReasons.push(...timingReasons.map(reason => `${room.name}:${reason}`));
       continue;
     }
     const ownerId = `${task.id}:primary:g${task.activeGeneration ?? 0}`;
@@ -797,8 +808,6 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       : getStructurePowerHeadroom(room.storage) > 0
         ? room.storage
         : room.terminal ?? room.storage;
-    const spawns = measureSampledCpuPhase("context.spawns", () => getTickContextService().getSpawnsByRoom(room.name))
-      .filter(isSpawnActive);
     const measurements: Array<Extract<ReturnType<typeof measurePowerBankTravel>, { status: "ready" }>> = [];
     let sourcePending = false;
     let sourceBudgetPending = false;
@@ -820,7 +829,7 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       }
       const measurement = measureSampledCpuPhase("measureRequest", () => measurePowerBankTravel({
         sourceSpawnPos: spawn.pos,
-        bankPos: new RoomPosition(task.bankPos.x, task.bankPos.y, task.targetRoom),
+        bankPos,
         returnTargetPos: returnTarget.pos,
         routeRooms,
         allowedRooms,
@@ -866,11 +875,12 @@ function evaluateSourceCandidatesImpl(task: PowerBankHarvestTask, index?: readon
       haulerOutboundTravelTicks: Math.max(...measurements.map((value) => value.haulerOutboundTravelTicks)),
       haulerReturnTravelTicks: Math.max(...measurements.map((value) => value.haulerReturnTravelTicks)),
     };
+    const spawnReadyIn = getSpawnReadyIn(spawns);
     const viability = assessViability({
       energyCapacity: creepEnergyCapacity(room),
       bankHits: task.hits,
       bankPower: task.power,
-      ticksToDecay: Math.max(0, (task.bankExpiresAt ?? (Game.time + task.ticksToDecay)) - Game.time),
+      ticksToDecay,
       freeTiles: task.freeTiles,
       routeDistance: distance,
       ...travel,
@@ -988,7 +998,7 @@ function getPowerBankHaulerSpawnTime(energyCapacity: number): number {
 function estimateHaulerBatchSpawnTicks(task: PowerBankHarvestTask, energyCapacity: number): number {
   const haulerCount = getRequiredHaulerCount(task);
   const singleHaulerSpawnTime = getPowerBankHaulerSpawnTime(energyCapacity);
-  const spawnReadyIn = getSpawnReadyIn(task.sourceRoom);
+  const spawnReadyIn = getSpawnReadyIn(getActiveSourceSpawns(task.sourceRoom));
   if (spawnReadyIn.length === 0) return Infinity;
 
   const lanes = [...spawnReadyIn];

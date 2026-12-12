@@ -16,6 +16,7 @@ import {
 } from "@mock/powerBank";
 import { clearCreepMovementStateForTest } from "@/movement/creepState";
 import * as powerBankPathDistance from "@/runtime/powerBankPathDistance";
+import * as powerBankSourceIndex from "@/runtime/powerBankSourceIndex";
 import * as powerBankObserver from "@/runtime/powerBankObserver";
 import * as powerBankTransit from "@/runtime/powerBankTransit";
 import * as powerBankRouteCache from "@/runtime/powerBankRouteCache";
@@ -559,6 +560,54 @@ describe("powerBankHarvest", () => {
     expect(getTask(task.id)).toMatchObject({ status: "discovered", blocker: "target_combat_threat" });
     expect(powerBankPathDistance.measurePowerBankTravel).not.toHaveBeenCalled();
     expect(Memory.data?.powerBankHarvestHistory).toEqual([]);
+  });
+
+  it("跨零坐标的远来源在理想行程下仍超时，跳过测路并让可行的非索引房接手", () => {
+    const far = "W8N60", near = "E0N59";
+    setupOwnedRoom(far, { spawnCount: 3 });
+    setupOwnedRoom(near, { spawnCount: 2 });
+    jest.spyOn(powerBankSourceIndex, "getPowerBankSourceIndexEntry").mockReturnValue([{ room: far, ticks: 1, level: 8 }]);
+    jest.spyOn(powerBankObserver, "hasPowerBankObserverCoverage").mockReturnValue(true);
+    const task = makeTask({ bankExpiresAt: Game.time + 5000 });
+    setupDiscoveredBank(task);
+    addTask(task);
+    runPowerBankHarvest();
+    expect(task.lastSourceEvaluation?.reasons).toContain(`${far}:insufficient_combat_ttl`);
+    expect(task.lastSourceEvaluation?.reasons).toContain("index_exhausted");
+    expect(jest.mocked(powerBankPathDistance.measurePowerBankTravel).mock.calls
+      .map(([input]) => input.sourceSpawnPos.roomName)).toEqual([near, near]);
+    expect(task).toMatchObject({ sourceRoom: near, status: "preparing_boosts", combatTravelTicks: 100 });
+  });
+
+  it("当前银行已接近消失，跳过无望的测量且不领取公平名额", () => {
+    setupSourceRoom({ spawnCount: 3 });
+    jest.spyOn(powerBankObserver, "hasPowerBankObserverCoverage").mockReturnValue(true);
+    const task = makeTask({ ticksToDecay: 1100, bankExpiresAt: Game.time + 1100 });
+    setupDiscoveredBank(task);
+    addTask(task);
+    runPowerBankHarvest();
+    expect(task.lastSourceEvaluation?.reasons).toContain(`${SOURCE_ROOM}:decay_too_soon`);
+    expect(task.admissionLastMeasuredAt).toBeUndefined();
+    expect(powerBankPathDistance.measurePowerBankTravel).not.toHaveBeenCalled();
+    expect(task.pathDistance).toBeUndefined();
+  });
+
+  it("索引来源的实测路线过慢，回退不会重复测量同一来源", () => {
+    setupOwnedRoom(SOURCE_ROOM);
+    setupOwnedRoom(SECONDARY_SOURCE_ROOM);
+    jest.spyOn(powerBankSourceIndex, "getPowerBankSourceIndexEntry").mockReturnValue([{ room: SOURCE_ROOM, ticks: 10, level: 8 }]);
+    jest.spyOn(powerBankObserver, "hasPowerBankObserverCoverage").mockReturnValue(true);
+    const task = makeTask({ hits: 100_000, power: 1000, bankExpiresAt: Game.time + 5000 });
+    setupDiscoveredBank(task);
+    addTask(task);
+    jest.mocked(powerBankPathDistance.measurePowerBankTravel).mockImplementation(input => ({
+      status: "ready", combatTravelTicks: input.sourceSpawnPos.roomName === SOURCE_ROOM ? 1400 : 300,
+      pathDistance: 300, haulerOutboundTravelTicks: 300, haulerReturnTravelTicks: 310,
+    }));
+    runPowerBankHarvest();
+    expect(jest.mocked(powerBankPathDistance.measurePowerBankTravel).mock.calls
+      .map(([input]) => input.sourceSpawnPos.roomName)).toEqual([SOURCE_ROOM, SECONDARY_SOURCE_ROOM]);
+    expect(task).toMatchObject({ sourceRoom: SECONDARY_SOURCE_ROOM, status: "preparing_boosts" });
   });
 
   it("本来源 active Spawn 未测完不准入，但不否决其它完整可行来源", () => {
