@@ -301,6 +301,62 @@ describe("bootstrapRooms", () => {
     spy.mockRestore();
   });
 
+  it("忽略非本地岗位的成员轮换，同时识别本地解绑工人的消失和同前缀异房", () => {
+    const room = createRoom({ name: "E1N5", level: 8 });
+    Game.rooms[room.name] = room;
+    const service = getCreepConfigService();
+    const remote = "E1N5:remoteMine:E1N6:worker:0";
+    const retired = "E1N5:worker:2";
+    const neighbor = "E1N50:worker:2";
+    service.set(remote, { role: "remoteWorker", roomName: room.name, args: ["E1N6"] });
+    service.set(retired, { role: "worker", args: [] });
+    service.set(neighbor, { role: "worker", args: [], roomName: room.name });
+    Game.creeps.old = { name: "old", room, memory: { role: "worker", configName: retired } } as Creep;
+    bootstrapRooms();
+    const spy = jest.spyOn(service, "upsert");
+    Game.time++;
+    Game.creeps.other = { name: "other", room, memory: { role: "remoteWorker", configName: remote } } as Creep;
+    bootstrapRooms();
+    expect(spy).not.toHaveBeenCalled();
+    expect(service.get(retired)).toBeDefined();
+    Game.time++;
+    delete Game.creeps.old;
+    bootstrapRooms();
+    expect(spy).toHaveBeenCalled();
+    expect(service.get(retired)).toBeUndefined();
+    expect(service.get(neighbor)).toBeDefined();
+    expect(service.get(remote)).toBeDefined();
+    spy.mockRestore();
+  });
+
+  it("同帧按各房新快照清理旧岗位，保留采矿交接并按角色处理在岗单位", () => {
+    const a = createRoom({ name: "E1N5", level: 8 });
+    const b = createRoom({ name: "E1N50", level: 8 });
+    Game.rooms = { [a.name]: a, [b.name]: b };
+    const service = getCreepConfigService();
+    const roles = ["harvester", "miner", "mineralHarvester", "worker", "carrier"] as const;
+    for (const role of roles) {
+      const key = `${b.name}:${role}:9`;
+      service.set(key, { roomName: b.name, role, args: [] });
+      Game.creeps[role] = { name: role, room: b, memory: { role, configName: key } } as Creep;
+    }
+    bootstrapRooms();
+    expect(service.get("E1N5:worker:0")?.roomName).toBe(a.name);
+    expect(service.get("E1N50:worker:0")?.roomName).toBe(b.name);
+    expect(service.get("E1N50:miner:9")?.roomName).toBe(b.name);
+    expect(service.get("E1N50:harvester:9")?.roomName).toBe(b.name);
+    expect(service.get("E1N50:worker:9")).toEqual({ role: "worker", args: [] });
+    expect(service.get("E1N50:mineralHarvester:9")).toEqual({ role: "mineralHarvester", args: [] });
+    expect(service.get("E1N50:carrier:9")).toBeUndefined();
+    service.set("E1N50:worker:8", { roomName: b.name, role: "worker", args: [] });
+    bootstrapRooms();
+    expect(service.get("E1N50:worker:8")).toBeUndefined();
+    Game.creeps = {};
+    Game.time++;
+    bootstrapRooms();
+    for (const role of roles) expect(service.get(`${b.name}:${role}:9`)).toBeUndefined();
+  });
+
   it("continues later rooms after a workforce input fails, then retries the failed room", () => {
     const bad = createRoom({ name: "W1N1", sources: [createSource("a", "W1N1")] });
     const good = createRoom({ name: "W2N2", sources: [createSource("b", "W2N2")] });
