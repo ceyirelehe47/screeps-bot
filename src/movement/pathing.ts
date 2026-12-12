@@ -283,10 +283,9 @@ export function buildRoomMovementMatrix(
   if (!(options.ignoreCreeps ?? true)) applyMovementCreepObstacles(roomMatrix, creep, roomName);
 
   const result = options.costCallback?.(roomName, roomMatrix) ?? roomMatrix;
-  const layerKey = (options.ignoreCreeps ?? true) && !options.costCallback ? JSON.stringify([
-    roomName, getRoomTopologyRevision(roomName), targetPos.x, targetPos.y,
-    options.allowPortalTarget, options.allowSourceContainerTarget, options.avoidExitTiles,
-  ]) : undefined;
+  const layerKey = (options.ignoreCreeps ?? true) && !options.costCallback
+    ? `${roomName}#${getRoomTopologyRevision(roomName)}#${targetPos.x},${targetPos.y}#${options.allowPortalTarget ? 1 : 0}${options.allowSourceContainerTarget ? 1 : 0}${options.avoidExitTiles ? 1 : 0}`
+    : undefined;
   return applySafeZoneLayer(result, options.safeZone, layerKey);
 }
 
@@ -310,14 +309,20 @@ export function applyMovementCreepObstacles(matrix: CostMatrix, creep: AnyCreep,
   const room = Game.rooms[roomName];
   if (!room) return matrix;
   const context = getTickContextService().getRoomContext(room);
-  const units: AnyCreep[] = [
-    ...(context?.getMyCreeps() ?? room.find(FIND_MY_CREEPS)),
-    ...(context?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS)),
-    ...(context?.getHostilePowerCreeps() ?? room.find(FIND_HOSTILE_POWER_CREEPS)),
-    ...Object.values(Game.powerCreeps || {}).filter(unit => unit.ticksToLive != null && unit.room?.name === roomName),
-  ];
-  for (const unit of units) {
-    if (unit !== creep) matrix.set(unit.pos.x, unit.pos.y, Math.max(matrix.get(unit.pos.x, unit.pos.y), 0xfe));
+  const markObstacle = (unit: AnyCreep): void => {
+    if (unit !== creep) {
+      matrix.set(unit.pos.x, unit.pos.y, Math.max(matrix.get(unit.pos.x, unit.pos.y), 0xfe));
+    }
+  };
+  for (const unit of context?.getMyCreeps() ?? room.find(FIND_MY_CREEPS)) markObstacle(unit);
+  for (const unit of context?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS)) markObstacle(unit);
+  for (const unit of context?.getHostilePowerCreeps() ?? room.find(FIND_HOSTILE_POWER_CREEPS)) markObstacle(unit);
+  const powerCreeps = Game.powerCreeps;
+  if (powerCreeps) {
+    for (const name in powerCreeps) {
+      const unit = powerCreeps[name];
+      if (unit && unit.ticksToLive != null && unit.room?.name === roomName) markObstacle(unit);
+    }
   }
   return matrix;
 }

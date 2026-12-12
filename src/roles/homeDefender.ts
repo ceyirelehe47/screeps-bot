@@ -1,4 +1,5 @@
 import { getTowerBurstTarget } from "@/runtime/defenseCoordination";
+import { getTickContextService } from "@/runtime/runtimeServices";
 import { DEFENSE_BOOST_COMPOUND } from "@/runtime/boostControl";
 import { getSafeZone } from "@/runtime/safeZone";
 import { measureCreepDecision, measureCreepIntent } from "@/runtime/cpuPhaseProfiler";
@@ -12,7 +13,8 @@ import type { RoleFactory, RoleLifecycle } from "@/types/system";
 const boostIntentTicks = new WeakMap<StructureLab, number>();
 
 function findEngagedHostileIdByOtherDefenders(creep: Creep, hostiles: Creep[]): Id<Creep> | null {
-  for (const other of creep.room.find(FIND_MY_CREEPS)) {
+  const myCreeps = getTickContextService().getRoomContext(creep.room)?.getMyCreeps() ?? creep.room.find(FIND_MY_CREEPS);
+  for (const other of myCreeps) {
     if (other.name === creep.name || other.memory.role !== "homeDefender") {
       continue;
     }
@@ -78,9 +80,10 @@ const defender = (roomName: string, slot: string | undefined, allowBoost: boolea
     if (safeZone.size === 0) return false;
 
     const allHostiles = measureCreepDecision(() => getPlayerHostiles(creep.room));
+    const roomContext = getTickContextService().getRoomContext(creep.room);
     const focus = allHostiles.find(hostile => hostile.id === getTowerBurstTarget(roomName));
-    if (focus && creep.pos.getRangeTo(focus.pos) <= 1 && creep.room.find(FIND_MY_STRUCTURES,
-      { filter: structure => structure.structureType === STRUCTURE_RAMPART }).some(rampart => creep.pos.isEqualTo(rampart.pos))) {
+    if (focus && creep.pos.getRangeTo(focus.pos) <= 1 && (roomContext?.getRamparts() ?? creep.room.find(FIND_MY_STRUCTURES,
+      { filter: structure => structure.structureType === STRUCTURE_RAMPART })).some(rampart => creep.pos.isEqualTo(rampart.pos))) {
       measureCreepIntent(() => creep.attack(focus));
       return false;
     }
@@ -140,7 +143,7 @@ const defender = (roomName: string, slot: string | undefined, allowBoost: boolea
 
     const occupiedRampartIds = measureCreepDecision(() => {
       const occupied = new Set<Id<StructureRampart>>();
-      for (const other of creep.room.find(FIND_MY_CREEPS)) {
+      for (const other of roomContext?.getMyCreeps() ?? creep.room.find(FIND_MY_CREEPS)) {
         if (other.name === creep.name || other.memory.role !== "homeDefender") {
           continue;
         }

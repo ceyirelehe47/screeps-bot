@@ -1,6 +1,7 @@
 import { shelterRemoteMiningCivilian } from "@/roles/remoteMiningCivilian";
 import { clearMovementState, moveToTarget, moveToTargetRoom } from "@/roles/shared";
 import { getRemoteInfrastructureWork } from "@/runtime/remoteMining";
+import { getTickContextService } from "@/runtime/runtimeServices";
 import { moveOffExit } from "@/movement/traffic";
 
 import type { RoleFactory } from "@/types/system";
@@ -43,11 +44,20 @@ function findRemoteSourceIds(targetRoom: string): string[] {
   return Memory.data?.remoteMining?.[targetRoom]?.sourceIds ?? [];
 }
 
-function findSourceContainersInRoom(room: Room, sourceIds: string[]): StructureContainer[] {
+function resolveSourcePositions(sourceIds: string[]): RoomPosition[] {
   const sourcePositions: RoomPosition[] = [];
   for (const sid of sourceIds) {
     const source = Game.getObjectById(sid as Id<Source>);
     if (source) sourcePositions.push(source.pos);
+  }
+  return sourcePositions;
+}
+
+function findSourceContainersInRoom(room: Room, sourcePositions: readonly RoomPosition[]): StructureContainer[] {
+  const roomContext = getTickContextService().getRoomContext(room);
+  const containers = roomContext?.getContainers();
+  if (containers) {
+    return containers.filter((container) => sourcePositions.some((sp) => sp.getRangeTo(container.pos) <= 2));
   }
 
   return room.find(FIND_STRUCTURES, {
@@ -57,11 +67,11 @@ function findSourceContainersInRoom(room: Room, sourceIds: string[]): StructureC
   });
 }
 
-function findDroppedEnergyInRoom(room: Room, sourceIds: string[]): Resource[] {
-  const sourcePositions: RoomPosition[] = [];
-  for (const sid of sourceIds) {
-    const source = Game.getObjectById(sid as Id<Source>);
-    if (source) sourcePositions.push(source.pos);
+function findDroppedEnergyInRoom(room: Room, sourcePositions: readonly RoomPosition[]): Resource[] {
+  const roomContext = getTickContextService().getRoomContext(room);
+  const dropped = roomContext?.getDroppedEnergyResources();
+  if (dropped) {
+    return dropped.filter((r) => r.amount > 0 && sourcePositions.some((sp) => sp.getRangeTo(r.pos) <= 2));
   }
 
   return room.find(FIND_DROPPED_RESOURCES, {
@@ -77,7 +87,8 @@ type RemoteEnergyCandidate =
   | { kind: "dropped"; target: Resource; energy: number; pos: RoomPosition };
 
 function findRemoteEnergyCandidates(room: Room, sourceIds: string[]): RemoteEnergyCandidate[] {
-  const containers = findSourceContainersInRoom(room, sourceIds)
+  const sourcePositions = resolveSourcePositions(sourceIds);
+  const containers = findSourceContainersInRoom(room, sourcePositions)
     .map((container): RemoteEnergyCandidate => ({
       kind: "container",
       target: container,
@@ -86,7 +97,7 @@ function findRemoteEnergyCandidates(room: Room, sourceIds: string[]): RemoteEner
     }))
     .filter((candidate) => candidate.energy > 0);
 
-  const droppedEnergy = findDroppedEnergyInRoom(room, sourceIds)
+  const droppedEnergy = findDroppedEnergyInRoom(room, sourcePositions)
     .map((resource): RemoteEnergyCandidate => ({
       kind: "dropped",
       target: resource,

@@ -16,6 +16,7 @@ import { isWalkableConstructionSite, isWalkableStructure } from "@/movement/comm
 import { measureCreepIntent, measureCreepDecision, measureSampledCpuPhase } from "@/runtime/cpuPhaseProfiler";
 import { damageAfterTough, effectivePower } from "@/runtime/powerBankCapability";
 import { requestCombatObservation } from "@/runtime/powerBankObserver";
+import { getTickContextService } from "@/runtime/runtimeServices";
 import { isRebuildStructureRelevant } from "@/runtime/warRebuildScope";
 import type { MoveToTargetOptions } from "@/movement/types";
 
@@ -113,7 +114,8 @@ function outsideTile(tile: { x: number; y: number }, direction: DirectionConstan
 
 /** 每次门控读取新鲜守军快照，矩阵逐格复用已折算的部件火力。 */
 function hostileDamageModel(room: Room) {
-  const threats = room.find(FIND_HOSTILE_CREEPS).map(hostile => {
+  const hostiles = getTickContextService().getRoomContext(room)?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS);
+  const threats = hostiles.map(hostile => {
     const canStep = hostile.fatigue === 0 && hostile.body.some(part => part.type === MOVE && part.hits > 0);
     let melee = 0; let ranged = 0;
     for (const part of hostile.body) {
@@ -168,7 +170,8 @@ const exitFrames = new WeakMap<Game, { tick: number; paths: Map<string, ExitPath
 function exitPaths(room: Room, state: TowerDrainPairState, entry: { x: number; y: number }, towers: StructureTower[]): ExitPaths {
   let exitMemo = exitFrames.get(Game);
   if (!exitMemo || exitMemo.tick !== Game.time) { exitMemo = { tick: Game.time, paths: new Map() }; exitFrames.set(Game, exitMemo); }
-  const key = `${room.name}:${warGeometry(room, true).signature}:${state.exitDirection}:${state.strictT3}:${entry.x}:${entry.y}:${towers.map(towerDamageKey).join(";")}:${room.find(FIND_HOSTILE_CREEPS).map(c => `${c.id}:${c.pos.x}:${c.pos.y}`).join(";")}`;
+  const hostiles = getTickContextService().getRoomContext(room)?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS);
+  const key = `${room.name}:${warGeometry(room, true).signature}:${state.exitDirection}:${state.strictT3}:${entry.x}:${entry.y}:${towers.map(towerDamageKey).join(";")}:${hostiles.map(c => `${c.id}:${c.pos.x}:${c.pos.y}`).join(";")}`;
   const old = exitMemo.paths.get(key); if (old) return old;
   const value = measureSampledCpuPhase("war.exitPaths", () => measureCreepDecision(() => computeExitPaths(room, state, entry, towers)));
   if (exitMemo.paths.size >= 32) exitMemo.paths.delete(exitMemo.paths.keys().next().value!);
@@ -198,7 +201,8 @@ function computeExitPaths(room: Room, state: TowerDrainPairState, entry: { x: nu
     const onReturnSide = state.exitDirection === LEFT ? x === 0 : state.exitDirection === RIGHT ? x === 49 : state.exitDirection === TOP ? y === 0 : y === 49;
     if (atExit && (!onReturnSide || x === 0 && y === 0 || x === 49 && y === 49 || x === 0 && y === 49 || x === 49 && y === 0)) blocked[index(x, y)] = 1;
   }
-  for (const hostile of room.find(FIND_HOSTILE_CREEPS)) blocked[index(hostile.pos.x, hostile.pos.y)] = 1;
+  const hostiles = getTickContextService().getRoomContext(room)?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS);
+  for (const hostile of hostiles) blocked[index(hostile.pos.x, hostile.pos.y)] = 1;
   const queue = new Uint16Array(2500);
   const start = index(entry.x, entry.y);
   if (blocked[start]) return { distances, next, worstDamage, peaks };
@@ -331,7 +335,7 @@ function constraintLayer(creep: Creep, roomName: string, plain: boolean): { key:
     state?.exitDirection, state?.attackerEntry, state?.healerEntry, needsConstraint ? body(creep) : null, body(partner), linked,
     room && needsConstraint && warGeometry(room, true).signature,
     threats.map(threat => [towerDamageKey(threat.tower), threat.live, threat.refillAt]),
-    needsConstraint && room?.find(FIND_HOSTILE_CREEPS).map(actor => [actor.id, actor.pos.x, actor.pos.y, actor.fatigue,
+    needsConstraint && (room ? (getTickContextService().getRoomContext(room)?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS)) : undefined)?.map(actor => [actor.id, actor.pos.x, actor.pos.y, actor.fatigue,
       actor.body.map(part => [part.type, part.hits, part.boost])]),
   ]);
   const old = constraintLayers.get(key);
@@ -385,11 +389,14 @@ export function moveTowerDrainBorderAttack(creep: Creep, target: RoomPosition, w
 
 function walkable(roomName: string, tile: { x: number; y: number }, room: Room | undefined): boolean {
   const terrain = Game.map.getRoomTerrain(roomName).get(tile.x, tile.y);
-  if (terrain !== 0 && !(terrain === TERRAIN_MASK_SWAMP && room && (refillableTowers(room).length === 0 || room.find(FIND_STRUCTURES).some((s) => s.structureType === STRUCTURE_ROAD && s.pos.x === tile.x && s.pos.y === tile.y)))) return false;
+  const roomContext = room ? getTickContextService().getRoomContext(room) : null;
+  if (terrain !== 0 && !(terrain === TERRAIN_MASK_SWAMP && room && (refillableTowers(room).length === 0 || (roomContext?.getStructuresByType(STRUCTURE_ROAD) ?? room.find(FIND_STRUCTURES)).some((s) => s.structureType === STRUCTURE_ROAD && s.pos.x === tile.x && s.pos.y === tile.y)))) return false;
   if (!room) return true;
-  const blocked = room.find(FIND_STRUCTURES).some((structure) => structure.pos.x === tile.x && structure.pos.y === tile.y && !isWalkableStructure(structure));
-  const natural = [...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS), ...room.find(FIND_DEPOSITS)].some((s) => s.pos.x === tile.x && s.pos.y === tile.y);
-  return !blocked && !natural && !room.find(FIND_HOSTILE_CREEPS).some((creep) => creep.pos.x === tile.x && creep.pos.y === tile.y);
+  const blocked = (roomContext?.getStructures() ?? room.find(FIND_STRUCTURES)).some((structure) => structure.pos.x === tile.x && structure.pos.y === tile.y && !isWalkableStructure(structure));
+  const natural = (roomContext?.getSources() ?? room.find(FIND_SOURCES)).some((s) => s.pos.x === tile.x && s.pos.y === tile.y)
+    || (roomContext?.getMinerals() ?? room.find(FIND_MINERALS)).some((s) => s.pos.x === tile.x && s.pos.y === tile.y)
+    || (roomContext?.getDeposits() ?? room.find(FIND_DEPOSITS)).some((s) => s.pos.x === tile.x && s.pos.y === tile.y);
+  return !blocked && !natural && !(roomContext?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS)).some((creep) => creep.pos.x === tile.x && creep.pos.y === tile.y);
 }
 
 type EntryTile = { x: number; y: number };

@@ -131,9 +131,12 @@ function pickInvaderCoreTarget(
     return null;
   }
 
-  const cores = creep.room.find(FIND_HOSTILE_STRUCTURES, {
-    filter: structure => structure.structureType === STRUCTURE_INVADER_CORE,
-  }) as StructureInvaderCore[];
+  const roomContext = getTickContextService().getRoomContext(creep.room);
+  const cores = (roomContext
+    ? roomContext.getHostileStructures().filter((structure) => structure.structureType === STRUCTURE_INVADER_CORE)
+    : creep.room.find(FIND_HOSTILE_STRUCTURES, {
+        filter: structure => structure.structureType === STRUCTURE_INVADER_CORE,
+      })) as StructureInvaderCore[];
   return creep.pos.findClosestByRange(cores);
 }
 
@@ -247,7 +250,8 @@ function moveInwardDuringBoundaryReady(creep: Creep, targetRoom: string): void {
   }
 
   const defenseReason = getDefenseReason(targetRoom);
-  const hostiles: Creep[] = creep.room.find(FIND_HOSTILE_CREEPS);
+  const hostiles: Creep[] = getTickContextService().getRoomContext(creep.room)?.getHostileCreeps()
+    ?? creep.room.find(FIND_HOSTILE_CREEPS);
   const target = pickTarget(creep, getEligibleTargets(creep, hostiles, defenseReason));
   if (!target) {
     return;
@@ -328,7 +332,8 @@ export const remoteDefenderRole: RoleFactory = (...args: string[]) => {
 
       const defenseReason = getDefenseReason(resolvedTargetRoom);
 
-      const hostiles: Creep[] = creep.room.find(FIND_HOSTILE_CREEPS);
+      const hostiles: Creep[] = getTickContextService().getRoomContext(creep.room)?.getHostileCreeps()
+        ?? creep.room.find(FIND_HOSTILE_CREEPS);
       const eligible = getEligibleTargets(creep, hostiles, defenseReason, guardEnemy);
       const hostileTarget = pickTarget(creep, eligible);
       const target: RemoteDefenseTarget | null = hostileTarget ?? pickInvaderCoreTarget(creep, defenseReason);

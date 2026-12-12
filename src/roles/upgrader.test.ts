@@ -115,4 +115,33 @@ describe("upgraderRole", () => {
     expect(upgraderRole("E4N58", "upgrader:E4N58", RESOURCE_GHODIUM_ACID).target(creep)).toBe(false);
     expect(creep.upgradeController).toHaveBeenCalledWith(room.controller);
   });
+
+  it("reuses TickContext typed structures when sourcing controller link or container energy", () => {
+    const link = {
+      id: "link1",
+      structureType: STRUCTURE_LINK,
+      pos: { getRangeTo: jest.fn(() => 2) },
+      store: createMockStore({ [RESOURCE_ENERGY]: 400 }, 800),
+    } as unknown as StructureLink;
+    const container = {
+      id: "cont1",
+      structureType: STRUCTURE_CONTAINER,
+      pos: { getRangeTo: jest.fn(() => 1) },
+      store: createMockStore({ [RESOURCE_ENERGY]: 1000 }, 2000),
+    } as unknown as StructureContainer;
+    const room = createRoom([container, link], 8, true, "E4N58", 100_000);
+    Game.rooms.E4N58 = room;
+    Memory.data!.manualUpgraders!.E4N58.maintenance = true;
+    getCreepConfigService().patch("E4N58:upgrader:0", { args: ["E4N58"] });
+    const creepA = createCreep(room, 0);
+    const creepB = createCreep(room, 0);
+
+    const role = upgraderRole("E4N58");
+    role.source?.(creepA);
+    role.source?.(creepB);
+
+    expect(creepA.withdraw).toHaveBeenCalledWith(link, RESOURCE_ENERGY);
+    expect(creepB.withdraw).toHaveBeenCalledWith(link, RESOURCE_ENERGY);
+    expect(room.find).toHaveBeenCalledTimes(1);
+  });
 });

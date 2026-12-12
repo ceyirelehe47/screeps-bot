@@ -130,12 +130,18 @@ export function getRoomTopologyRevision(roomName: string): string {
   let remoteContainerFold = 0;
   const remoteTasks = Memory.data?.remoteMining;
   if (remoteTasks) {
-    for (const task of Object.values(remoteTasks)) {
-      if (task.status !== "active" || task.targetRoom !== roomName) {
+    for (const taskKey in remoteTasks) {
+      const task = remoteTasks[taskKey];
+      if (!task || task.status !== "active" || task.targetRoom !== roomName) {
         continue;
       }
-      for (const pos of Object.values(task.containerPositions ?? {})) {
-        if (pos.roomName !== roomName) {
+      const containerPositions = task.containerPositions;
+      if (!containerPositions) {
+        continue;
+      }
+      for (const posKey in containerPositions) {
+        const pos = containerPositions[posKey];
+        if (!pos || pos.roomName !== roomName) {
           continue;
         }
         remoteContainerFold = foldTopologyObject(remoteContainerFold, 1, pos.x, pos.y, 0);

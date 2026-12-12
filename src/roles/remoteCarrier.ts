@@ -221,17 +221,33 @@ function isWithdrawTarget(structure: Structure<StructureConstant>): structure is
 }
 
 function getRemoteHaulTargets(room: Room, salvage = false): RemoteHaulTarget[] {
-  const structures = room.find(FIND_STRUCTURES, {
-    filter: isWithdrawTarget,
-  }) as AnyStoreStructure[];
-  const ruins = room.find(FIND_RUINS, {
-    filter: (ruin) => ruin.store.getUsedCapacity() > 0,
-  });
+  const roomContext = getTickContextService().getRoomContext(room);
+  const ruins = roomContext
+    ? roomContext.getNonEmptyRuins()
+    : room.find(FIND_RUINS, {
+        filter: (ruin) => ruin.store.getUsedCapacity() > 0,
+      });
 
-  if (!salvage) return [...structures, ...ruins];
-  return [...structures.filter((structure) => structure.structureType === STRUCTURE_CONTAINER), ...ruins,
-    ...room.find(FIND_TOMBSTONES).filter((target) => target.store.getUsedCapacity() > 0),
-    ...room.find(FIND_DROPPED_RESOURCES).filter((target) => target.amount > 0)];
+  if (!salvage) {
+    const structures = (roomContext ? roomContext.getStructures() : room.find(FIND_STRUCTURES)).filter(
+      isWithdrawTarget,
+    ) as AnyStoreStructure[];
+    return [...structures, ...ruins];
+  }
+
+  const containers = (roomContext
+    ? roomContext.getContainers()
+    : room.find(FIND_STRUCTURES, {
+        filter: (structure): structure is StructureContainer => structure.structureType === STRUCTURE_CONTAINER,
+      })).filter(isWithdrawTarget) as AnyStoreStructure[];
+  const tombstones = roomContext
+    ? roomContext.getNonEmptyTombstones()
+    : room.find(FIND_TOMBSTONES).filter((target) => target.store.getUsedCapacity() > 0);
+  const dropped = roomContext
+    ? roomContext.getDroppedResources()
+    : room.find(FIND_DROPPED_RESOURCES).filter((target) => target.amount > 0);
+
+  return [...containers, ...ruins, ...tombstones, ...dropped];
 }
 
 function selectPickupTarget(creep: Creep, salvage = false): { target: RemoteHaulTarget; resource: ResourceConstant } | null {

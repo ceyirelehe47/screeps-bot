@@ -132,4 +132,50 @@ describe("tickContext typed structure index", () => {
     expect(context.getContainers()).toEqual([]);
     expect(context.getMyStructuresByType(STRUCTURE_NUKER)).toEqual([]);
   });
+
+  it("非空 Tombstone/Ruin 与掉落资源在同 tick 内缓存并按下一 tick 重建", () => {
+    const tombstones = [
+      { id: "t1", store: { getUsedCapacity: () => 50 } },
+      { id: "t2", store: { getUsedCapacity: () => 0 } },
+    ];
+    const ruins = [
+      { id: "r1", store: { getUsedCapacity: () => 100 } },
+      { id: "r2", store: { getUsedCapacity: () => 0 } },
+    ];
+    const dropped = [
+      { id: "d1", amount: 30, resourceType: RESOURCE_ENERGY },
+      { id: "d2", amount: 0, resourceType: RESOURCE_HYDROGEN },
+    ];
+    const find = jest.fn((findConstant: number, opts?: { filter?: (item: unknown) => boolean }) => {
+      const list = findConstant === FIND_TOMBSTONES
+        ? tombstones
+        : findConstant === FIND_RUINS
+          ? ruins
+          : findConstant === FIND_DROPPED_RESOURCES
+            ? dropped
+            : [];
+      return opts?.filter ? list.filter(opts.filter) : list;
+    });
+    const room = { name: "W3N3", controller: { my: true, level: 8 }, find } as unknown as Room;
+    Game.rooms.W3N3 = room;
+
+    const service = createTickContextService();
+    const context = service.getRoomContext(room)!;
+
+    expect(context.getNonEmptyTombstones().map((item) => item.id)).toEqual(["t1"]);
+    expect(context.getNonEmptyTombstones().map((item) => item.id)).toEqual(["t1"]);
+    expect(context.getNonEmptyRuins().map((item) => item.id)).toEqual(["r1"]);
+    expect(context.getNonEmptyRuins().map((item) => item.id)).toEqual(["r1"]);
+    expect(context.getDroppedResources().map((item) => item.id)).toEqual(["d1"]);
+    expect(context.getDroppedResources().map((item) => item.id)).toEqual(["d1"]);
+
+    expect(find.mock.calls.filter((call) => call[0] === FIND_TOMBSTONES)).toHaveLength(1);
+    expect(find.mock.calls.filter((call) => call[0] === FIND_RUINS)).toHaveLength(1);
+    expect(find.mock.calls.filter((call) => call[0] === FIND_DROPPED_RESOURCES)).toHaveLength(1);
+
+    Game.time += 1;
+    tombstones.push({ id: "t3", store: { getUsedCapacity: () => 10 } });
+    expect(service.getRoomContext(room)!.getNonEmptyTombstones().map((item) => item.id)).toEqual(["t1", "t3"]);
+    expect(find.mock.calls.filter((call) => call[0] === FIND_TOMBSTONES)).toHaveLength(2);
+  });
 });

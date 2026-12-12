@@ -1,4 +1,4 @@
-import { getCreepConfigService } from "@/runtime/runtimeServices";
+import { getCreepConfigService, getTickContextService } from "@/runtime/runtimeServices";
 import { prepareOptionalCombatBoost } from "@/roles/optionalCombatBoosts";
 import { pickupEnergyFromPreferredTarget } from "@/roles/energyTargets";
 import { moveToTarget } from "@/roles/shared";
@@ -34,12 +34,31 @@ function getActiveController(roomName: string | undefined, creep: Creep): Struct
 }
 
 function findControllerEnergySource(creep: Creep, controller: StructureController): ControllerEnergySource | null {
-  const candidates = measureCreepDecision(() => controller.room.find(FIND_STRUCTURES, {
-    filter: (structure): structure is ControllerLocalEnergySource =>
-      (structure.structureType === STRUCTURE_LINK || structure.structureType === STRUCTURE_CONTAINER) &&
-      structure.pos.getRangeTo(controller.pos) <= 3 &&
-      structure.store.getUsedCapacity(RESOURCE_ENERGY) > 0,
-  }));
+  const candidates = measureCreepDecision((): ControllerLocalEnergySource[] => {
+    const roomContext = getTickContextService().getRoomContext(controller.room);
+    if (roomContext) {
+      const local: ControllerLocalEnergySource[] = [];
+      for (const structure of roomContext.getStructuresByType(STRUCTURE_LINK)) {
+        const link = structure as StructureLink;
+        if (link.pos.getRangeTo(controller.pos) <= 3 && link.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
+          local.push(link);
+        }
+      }
+      for (const structure of roomContext.getStructuresByType(STRUCTURE_CONTAINER)) {
+        const container = structure as StructureContainer;
+        if (container.pos.getRangeTo(controller.pos) <= 3 && container.store.getUsedCapacity(RESOURCE_ENERGY) > 0) {
+          local.push(container);
+        }
+      }
+      return local;
+    }
+    return controller.room.find(FIND_STRUCTURES, {
+      filter: (structure): structure is ControllerLocalEnergySource =>
+        (structure.structureType === STRUCTURE_LINK || structure.structureType === STRUCTURE_CONTAINER) &&
+        structure.pos.getRangeTo(controller.pos) <= 3 &&
+        structure.store.getUsedCapacity(RESOURCE_ENERGY) > 0,
+    });
+  });
 
   candidates.sort((left, right) => {
     if (left.structureType !== right.structureType) {

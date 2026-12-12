@@ -1350,28 +1350,28 @@ function pickupOwnedRoomDeadStoreResource(creep: Creep): { picked: boolean; outO
 
   const assignment = measureCreepDecision((): DeadStorePickupAssignment | null => {
     const roomContext = getTickContextService().getRoomContext(creep.room);
-    const tombstones = (roomContext?.room.find(FIND_TOMBSTONES, {
-      filter: (tombstone) => tombstone.store.getUsedCapacity() > 0,
-    }) || []) as Tombstone[];
-    const ruins = (roomContext?.room.find(FIND_RUINS, {
-      filter: (ruin) => ruin.store.getUsedCapacity() > 0,
-    }) || []) as Ruin[];
+    const tombstones = roomContext ? roomContext.getNonEmptyTombstones() : [];
+    const ruins = roomContext ? roomContext.getNonEmptyRuins() : [];
 
     // 单次循环维护最近的非空死亡存储；平局保留 tombstones→ruins 拼接顺序
     // （与原 map→filter→sort→[0] 的稳定排序一致）。
     let best: DeadStorePickupAssignment | null = null;
     let bestRange = Infinity;
-    for (const target of [...tombstones, ...ruins]) {
-      const resource = getBestStoredResource(target, creep);
-      if (!resource) {
-        continue;
+    const consider = (targets: readonly (Tombstone | Ruin)[]): void => {
+      for (const target of targets) {
+        const resource = getBestStoredResource(target, creep);
+        if (!resource) {
+          continue;
+        }
+        const range = creep.pos.getRangeTo(target.pos);
+        if (range < bestRange) {
+          best = { target, resource };
+          bestRange = range;
+        }
       }
-      const range = creep.pos.getRangeTo(target.pos);
-      if (range < bestRange) {
-        best = { target, resource };
-        bestRange = range;
-      }
-    }
+    };
+    consider(tombstones);
+    consider(ruins);
     return best;
   });
 
@@ -1567,14 +1567,17 @@ function deliverBoundedTerminalFeedCargo(
 
 /** 杂物没有接收仓位时，优先放在非道路 container 或 storage 旁的空地。 */
 function dropUnassignedResource(creep: Creep, resource: ResourceConstant): void {
-  const structures = creep.room.find(FIND_STRUCTURES);
+  const roomContext = getTickContextService().getRoomContext(creep.room);
+  const structures = roomContext?.getStructures() ?? creep.room.find(FIND_STRUCTURES);
   let terrain: RoomTerrain | undefined;
   const safe = (pos: RoomPosition): boolean => pos.x > 0 && pos.x < 49 && pos.y > 0 && pos.y < 49
     && !((terrain ??= creep.room.getTerrain()).get(pos.x, pos.y) & TERRAIN_MASK_WALL)
     && isPositionAllowedForCreep(creep, pos)
     && !structures.some(s => s.pos.x === pos.x && s.pos.y === pos.y
       && (s.structureType === STRUCTURE_ROAD || !isWalkableStructure(s)));
-  const containers = structures.filter(s => s.structureType === STRUCTURE_CONTAINER && safe(s.pos));
+  const containers = (roomContext?.getContainers() ?? structures.filter(
+    (s): s is StructureContainer => s.structureType === STRUCTURE_CONTAINER,
+  )).filter(s => safe(s.pos));
   let candidates = containers.map(s => s.pos);
   if (!candidates.length && creep.room.storage) {
     const storage = creep.room.storage.pos;

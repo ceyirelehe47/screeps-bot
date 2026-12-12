@@ -56,7 +56,10 @@ export interface RoomTickContext {
   getLabs(): StructureLab[];
   getRamparts(): StructureRampart[];
   getContainers(): StructureContainer[];
+  getDroppedResources(): Resource[];
   getDroppedEnergyResources(): Resource[];
+  getNonEmptyTombstones(): Tombstone[];
+  getNonEmptyRuins(): Ruin[];
   getEnergyTombstones(): Tombstone[];
   getEnergyRuins(): Ruin[];
 }
@@ -120,7 +123,10 @@ function createRoomTickContext(room: Room): RoomTickContext {
   let labs: StructureLab[] | undefined;
   let ramparts: StructureRampart[] | undefined;
   let containers: StructureContainer[] | undefined;
+  let droppedResources: Resource[] | undefined;
   let droppedEnergyResources: Resource[] | undefined;
+  let nonEmptyTombstones: Tombstone[] | undefined;
+  let nonEmptyRuins: Ruin[] | undefined;
   let energyTombstones: Tombstone[] | undefined;
   let energyRuins: Ruin[] | undefined;
 
@@ -257,6 +263,14 @@ function createRoomTickContext(room: Room): RoomTickContext {
       }
       return containers;
     },
+    getDroppedResources(): Resource[] {
+      if (!droppedResources) {
+        droppedResources = room.find(FIND_DROPPED_RESOURCES, {
+          filter: (resource) => resource.amount > 0,
+        });
+      }
+      return droppedResources;
+    },
     getDroppedEnergyResources(): Resource[] {
       if (!droppedEnergyResources) {
         droppedEnergyResources = room.find(FIND_DROPPED_RESOURCES, {
@@ -264,6 +278,22 @@ function createRoomTickContext(room: Room): RoomTickContext {
         });
       }
       return droppedEnergyResources;
+    },
+    getNonEmptyTombstones(): Tombstone[] {
+      if (!nonEmptyTombstones) {
+        nonEmptyTombstones = room.find(FIND_TOMBSTONES, {
+          filter: (tombstone) => tombstone.store.getUsedCapacity() > 0,
+        });
+      }
+      return nonEmptyTombstones;
+    },
+    getNonEmptyRuins(): Ruin[] {
+      if (!nonEmptyRuins) {
+        nonEmptyRuins = room.find(FIND_RUINS, {
+          filter: (ruin) => ruin.store.getUsedCapacity() > 0,
+        });
+      }
+      return nonEmptyRuins;
     },
     getEnergyTombstones(): Tombstone[] {
       if (!energyTombstones) {

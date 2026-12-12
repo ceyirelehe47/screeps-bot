@@ -237,8 +237,7 @@ export function moveToTargetRoom(
     return result;
   }
   const revision = getRoomTopologyRevision(creep.room.name);
-  const key = JSON.stringify([creep.room.name, nextRoom, revision,
-    moveOptions.plainCost, moveOptions.swampCost, policy.cacheKey]);
+  const key = `${creep.room.name}#${nextRoom}#${revision}#${moveOptions.plainCost ?? ""}#${moveOptions.swampCost ?? ""}#${policy.cacheKey === undefined ? "\0" : `1:${policy.cacheKey}`}`;
   let exit = travelState.exitTarget;
   const previousExit = exit;
   if (exit && exit.key !== key) recordMovementMetric("exitReselectByKey", creep.room.name);

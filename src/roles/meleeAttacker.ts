@@ -64,14 +64,17 @@ function getHostileCreeps(room: Room): Creep[] {
 }
 
 function getHostileStructures(room: Room, includeNeutralWalls = false, creep?: Creep): Structure[] {
-  const hostile: Structure<StructureConstant>[] = room.find(FIND_HOSTILE_STRUCTURES, {
-    filter: (structure) =>
-      structure.structureType !== STRUCTURE_CONTROLLER && structure.structureType !== STRUCTURE_KEEPER_LAIR,
-  });
+  const roomContext = getTickContextService().getRoomContext(room);
+  const hostile: Structure<StructureConstant>[] = (roomContext?.getHostileStructures() ?? room.find(FIND_HOSTILE_STRUCTURES)).filter(
+    (structure) => structure.structureType !== STRUCTURE_CONTROLLER && structure.structureType !== STRUCTURE_KEEPER_LAIR,
+  );
   const ignored = creep ? getCreepRebuildIgnoredStructures(creep) : undefined;
   if (!includeNeutralWalls || (creep && !canUseNeutralWallsAsWarObjectives(creep))) return hostile.filter(s => isRebuildStructureRelevant(s, ignored));
   const ids = new Set(hostile.map((structure) => structure.id));
-  return [...hostile, ...room.find(FIND_STRUCTURES).filter((structure) => structure.structureType === STRUCTURE_WALL && !ids.has(structure.id))]
+  const walls = roomContext
+    ? roomContext.getStructuresByType(STRUCTURE_WALL)
+    : room.find(FIND_STRUCTURES).filter((structure) => structure.structureType === STRUCTURE_WALL);
+  return [...hostile, ...walls.filter((structure) => !ids.has(structure.id))]
     .filter(s => isRebuildStructureRelevant(s, ignored));
 }
 
@@ -269,16 +272,30 @@ function searchCombatApproach(creep: Creep, target: Creep | Structure, towerDrai
   if (!base) { base = getRoomStaticMatrix(creep.room.name); memo.matrices.set(geometryKey, base); }
   const matrix = base.clone();
   if (!towerDrain) blockRoomExits(matrix);
+  const roomContext = getTickContextService().getRoomContext(creep.room);
   const healer = findPairedWarHealer(creep);
-  for (const site of creep.room.find(FIND_CONSTRUCTION_SITES)) {
+  for (const site of roomContext?.getConstructionSites() ?? creep.room.find(FIND_CONSTRUCTION_SITES)) {
     if (site.my && !isWalkableConstructionSite(site)) matrix.set(site.pos.x, site.pos.y, 0xff);
   }
   if (creep.room.controller) matrix.set(creep.room.controller.pos.x, creep.room.controller.pos.y, 0xff);
-  for (const other of [...creep.room.find(FIND_MY_CREEPS), ...getHostileCreeps(creep.room), ...creep.room.find(FIND_HOSTILE_POWER_CREEPS),
-    ...Object.values(Game.powerCreeps || {}).filter(unit => unit.ticksToLive != null && unit.room?.name === creep.room.name)]) {
+  const myCreeps = roomContext?.getMyCreeps() ?? creep.room.find(FIND_MY_CREEPS);
+  const hostileCreeps = getHostileCreeps(creep.room);
+  const markUnitObstacle = (other: AnyCreep): void => {
     if (other.name !== creep.name && other.name !== healer?.name) {
       // 动态拥堵不能把实体脚下的敌方 rampart 等硬障碍降成可通行。
       matrix.set(other.pos.x, other.pos.y, Math.max(matrix.get(other.pos.x, other.pos.y), 0xfe));
+    }
+  };
+  for (const other of myCreeps) markUnitObstacle(other);
+  for (const other of hostileCreeps) markUnitObstacle(other);
+  for (const other of roomContext?.getHostilePowerCreeps() ?? creep.room.find(FIND_HOSTILE_POWER_CREEPS)) {
+    markUnitObstacle(other);
+  }
+  const powerCreeps = Game.powerCreeps;
+  if (powerCreeps) {
+    for (const name in powerCreeps) {
+      const unit = powerCreeps[name];
+      if (unit && unit.ticksToLive != null && unit.room?.name === creep.room.name) markUnitObstacle(unit);
     }
   }
   if (towerDrain) constrainTowerDrainBreachPath(creep, creep.room.name, matrix);
@@ -299,13 +316,15 @@ function searchCombatApproach(creep: Creep, target: Creep | Structure, towerDrai
   if (!barriers.length) return { open: false, breach: null };
   const breachMatrix = base.clone();
   const breachByPosition = new Map<string, StructureRampart | StructureWall>();
-  const hostileCreeps = getHostileCreeps(creep.room);
   for (const barrier of barriers) {
     if (isWalkableStructure(barrier)) continue;
     breachMatrix.set(barrier.pos.x, barrier.pos.y, getCombatBreachCost(barrier, hostileCreeps));
     breachByPosition.set(`${barrier.pos.x}:${barrier.pos.y}`, barrier);
   }
-  for (const other of [...creep.room.find(FIND_MY_CREEPS), ...hostileCreeps]) if (other.name !== creep.name) {
+  for (const other of myCreeps) if (other.name !== creep.name) {
+    breachMatrix.set(other.pos.x, other.pos.y, Math.max(breachMatrix.get(other.pos.x, other.pos.y), 0xfe));
+  }
+  for (const other of hostileCreeps) if (other.name !== creep.name) {
     breachMatrix.set(other.pos.x, other.pos.y, Math.max(breachMatrix.get(other.pos.x, other.pos.y), 0xfe));
   }
   if (!towerDrain || creep.memory._warTowerDrain?.strictT3) blockRoomExits(breachMatrix);
@@ -354,14 +373,16 @@ function findAdjacentStructures(creep: Creep): Structure[] {
   if (typeof creep.pos.findInRange === "function") return creep.pos.findInRange(FIND_STRUCTURES, 1);
   if (typeof creep.room.find !== "function") return [];
 
-  return creep.room.find(FIND_STRUCTURES).filter((structure) => creep.pos.getRangeTo(structure.pos) <= 1);
+  const structures = getTickContextService().getRoomContext(creep.room)?.getStructures() ?? creep.room.find(FIND_STRUCTURES);
+  return structures.filter((structure) => creep.pos.getRangeTo(structure.pos) <= 1);
 }
 
 function findAdjacentHostiles(creep: Creep): Creep[] {
   if (typeof creep.pos.findInRange === "function") return creep.pos.findInRange(FIND_HOSTILE_CREEPS, 1);
   if (typeof creep.room.find !== "function") return [];
 
-  return creep.room.find(FIND_HOSTILE_CREEPS).filter((hostile) => creep.pos.getRangeTo(hostile.pos) <= 1);
+  const hostiles = getTickContextService().getRoomContext(creep.room)?.getHostileCreeps() ?? creep.room.find(FIND_HOSTILE_CREEPS);
+  return hostiles.filter((hostile) => creep.pos.getRangeTo(hostile.pos) <= 1);
 }
 
 function findWeakestAdjacentBreachTarget(creep: Creep, target?: Creep | Structure): StructureRampart | StructureWall | null {
@@ -466,6 +487,7 @@ function getCounterstrikeRoomState(room: Room): CounterstrikeRoomState {
   let counterstrikeMemo = counterstrikeFrames.get(Game);
   if (!counterstrikeMemo || counterstrikeMemo.tick !== Game.time) { counterstrikeMemo = { tick: Game.time, rooms: new Map() }; counterstrikeFrames.set(Game, counterstrikeMemo); }
   const old = counterstrikeMemo.rooms.get(room.name); if (old?.room === room) return old.state;
+  const roomContext = getTickContextService().getRoomContext(room);
   const state: CounterstrikeRoomState = {
     terrain: room.getTerrain(),
     occupants: new Map(
@@ -473,16 +495,15 @@ function getCounterstrikeRoomState(room: Room): CounterstrikeRoomState {
         .map((occupant) => [`${occupant.pos.x}:${occupant.pos.y}`, occupant]),
     ),
     blockedStructures: new Set(
-      room
-        .find(FIND_STRUCTURES)
+      (roomContext?.getStructures() ?? room.find(FIND_STRUCTURES))
         .filter((structure) => !isWalkableStructure(structure))
         .map((structure) => `${structure.pos.x}:${structure.pos.y}`),
     ),
     naturalObstacles: new Set(
       [
-        ...room.find(FIND_SOURCES),
-        ...room.find(FIND_MINERALS),
-        ...room.find(FIND_DEPOSITS),
+        ...(roomContext?.getSources() ?? room.find(FIND_SOURCES)),
+        ...(roomContext?.getMinerals() ?? room.find(FIND_MINERALS)),
+        ...(roomContext?.getDeposits() ?? room.find(FIND_DEPOSITS)),
       ].map((obstacle) => `${obstacle.pos.x}:${obstacle.pos.y}`),
     ),
   };
@@ -789,14 +810,19 @@ function isWarFollowTileOpen(attacker: Creep, tile: Readonly<{ x: number; y: num
     );
   }
   // 保留无 lookAt 的房间适配器；生产原生房间只查询上面的两个格子。
+  const roomContext = getTickContextService().getRoomContext(room);
   const at = (object: { pos: RoomPosition }): boolean => object.pos.x === tile.x && object.pos.y === tile.y;
   return Game.map.getRoomTerrain(room.name).get(tile.x, tile.y) !== TERRAIN_MASK_WALL
-    && !room.find(FIND_STRUCTURES).some(s => at(s) && (s.structureType === STRUCTURE_PORTAL || !isWalkableStructure(s)))
-    && !room.find(FIND_CONSTRUCTION_SITES).some(s => at(s) && s.my && !isWalkableConstructionSite(s))
-    && ![...room.find(FIND_SOURCES), ...room.find(FIND_MINERALS), ...room.find(FIND_DEPOSITS)].some(at)
+    && !(roomContext?.getStructures() ?? room.find(FIND_STRUCTURES)).some(s => at(s) && (s.structureType === STRUCTURE_PORTAL || !isWalkableStructure(s)))
+    && !(roomContext?.getConstructionSites() ?? room.find(FIND_CONSTRUCTION_SITES)).some(s => at(s) && s.my && !isWalkableConstructionSite(s))
+    && !(roomContext?.getSources() ?? room.find(FIND_SOURCES)).some(at)
+    && !(roomContext?.getMinerals() ?? room.find(FIND_MINERALS)).some(at)
+    && !(roomContext?.getDeposits() ?? room.find(FIND_DEPOSITS)).some(at)
     && !(room.controller && at(room.controller))
-    && ![...getTickContextService().getAllCreeps(), ...room.find(FIND_HOSTILE_CREEPS), ...room.find(FIND_HOSTILE_POWER_CREEPS), ...Object.values(Game.powerCreeps || {})]
-      .some(unit => unit !== attacker && unit.room?.name === room.name && at(unit));
+    && !getTickContextService().getAllCreeps().some(unit => unit !== attacker && unit.room?.name === room.name && at(unit))
+    && !(roomContext?.getHostileCreeps() ?? room.find(FIND_HOSTILE_CREEPS)).some(unit => unit !== attacker && unit.room?.name === room.name && at(unit))
+    && !(roomContext?.getHostilePowerCreeps() ?? room.find(FIND_HOSTILE_POWER_CREEPS)).some(unit => unit.room?.name === room.name && at(unit))
+    && !Object.values(Game.powerCreeps || {}).some(unit => unit.room?.name === room.name && at(unit));
 }
 
 /** 红绿任一执行序都可补齐同帧跟随；不覆盖已提交的安全移动或出口专用协调。 */
