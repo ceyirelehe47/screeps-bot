@@ -4,6 +4,8 @@ import { measureCreepIntent } from "@/runtime/cpuPhaseProfiler";
 import { getPlannedSourceContainerPos } from "@/runtime/sourceWorkPosition";
 import { getSourceAdjacentLink } from "@/runtime/sourceLink";
 import { shouldPauseEnergyExtraction } from "@/runtime/energyInflowGuard";
+import { reservePickupTarget, releasePickupReservation } from "@/runtime/energyPickupReservation";
+import { getCreepAssignmentState } from "@/runtime/creepAssignmentState";
 
 function getSource(sourceId?: string): Source | null {
   if (!sourceId) {
@@ -21,9 +23,25 @@ function unloadOverflow(creep: Creep): boolean {
   return code === OK;
 }
 
+/** 矿点等待再生时只捡脚下足够装满的能量，且相邻源链能一次收下整包。 */
+function recoverSourceOverflow(creep: Creep, source: Source): void {
+  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+  if (free <= 0) return;
+  const pile = creep.pos.lookFor(LOOK_RESOURCES).find(r => r.resourceType === RESOURCE_ENERGY && r.amount >= free);
+  if (!pile) return;
+  const link = getSourceAdjacentLink(source);
+  if (!link || !creep.pos.inRangeTo(link, 1) ||
+      link.store.getFreeCapacity(RESOURCE_ENERGY) < creep.store.getUsedCapacity(RESOURCE_ENERGY) + free) return;
+  if (!reservePickupTarget(creep, pile, free)) return;
+  // pickup 同 tick 尚未到账，保留份额到下一次决策，防止后续搬运工重复认领。
+  if (measureCreepIntent(() => creep.pickup(pile)) !== OK) releasePickupReservation(creep, pile.id);
+}
+
 export const minerRole: RoleFactory = (sourceId?: string) => {
  const role: RoleLifecycle = {
   source: (creep): boolean => {
+    const previousPickup = getCreepAssignmentState(creep.name)?.energyPickupTargetId;
+    if (previousPickup) releasePickupReservation(creep, previousPickup);
     if (creep.store.getUsedCapacity(RESOURCE_ENERGY) > 0 && creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) return true;
     const source = getSource(sourceId);
     if (!source) {
@@ -55,6 +73,10 @@ export const minerRole: RoleFactory = (sourceId?: string) => {
     }
 
     if (shouldPauseEnergyExtraction(creep.room.name)) {
+      return false;
+    }
+    if (source.energy === 0 && creep.pos.inRangeTo(source, 1)) {
+      recoverSourceOverflow(creep, source);
       return false;
     }
 
@@ -106,6 +128,7 @@ export const minerRole: RoleFactory = (sourceId?: string) => {
  role.step = (creep, stage) => {
    if (stage === "target") return { kind: role.target(creep) ? "transition" : "continue" };
    if (role.source!(creep)) return { kind: "transition" };
+   if (getCreepAssignmentState(creep.name)?.energyPickupTargetId) return { kind: "continue" };
    return { kind: "continue", sticky: { until: Game.time + 5, run: current => {
      const source = getSource(sourceId);
      if (!source || source.energy <= 0 || current.spawning || current.getActiveBodyparts(WORK) <= 0 ||

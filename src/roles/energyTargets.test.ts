@@ -131,6 +131,54 @@ describe("energyTargets", () => {
     clearSpawnActiveCacheForTest();
   });
 
+  it.each([
+    { stored: 799, reserved: 0, distance: 2, linkFirst: true },
+    { stored: 776, reserved: 0, distance: 1, linkFirst: true },
+    { stored: 775, reserved: 0, distance: 1, linkFirst: false },
+    { stored: 799, reserved: 40, distance: 1, linkFirst: false },
+    { stored: 799, reserved: 23, distance: 1, linkFirst: true },
+  ])("控制器旁优先就地疏通接收 Link，库存 $stored，已预约 $reserved", ({stored, reserved, distance, linkFirst}) => {
+    const name = "E4N57";
+    const storage = { id: "storage", structureType: STRUCTURE_STORAGE, pos: createPos(25 - distance, name),
+      store: createStore(29505, 1000000) } as unknown as StructureStorage;
+    const link = { id: "link", structureType: STRUCTURE_LINK, pos: createPos(26, name),
+      store: createStore(stored, 800) } as unknown as StructureLink;
+    const room = createRoom({ name, structures: [storage, link], storage,
+      controller: { my: true, level: 7, pos: createPos(27, name) } as StructureController });
+    Object.assign(link, { room });
+    Game.rooms[name] = room;
+    const worker = createCreep(room);
+    Object.assign(worker, { name: "worker", memory: { role: "worker" }, pos: createPos(25, name), store: createStore(0, 800) });
+    const other = createCreep(room);
+    Game.creeps = { [worker.name]: worker, [other.name]: other };
+    if (reserved) expect(reservePickupTarget(other, link, reserved)).toBe(true);
+    expect(pickupEnergyFromPreferredTarget(worker).picked).toBe(true);
+    if (linkFirst && reserved) expect(worker.withdraw).toHaveBeenCalledWith(link, RESOURCE_ENERGY, stored - reserved);
+    else expect(worker.withdraw).toHaveBeenCalledWith(linkFirst ? link : storage, RESOURCE_ENERGY);
+  });
+
+  it.each(["非工人", "远离控制器", "链在远处", "已有相邻掉落", "非接收链"])("接收链不会覆盖原有选择：%s", scenario => {
+    const name = "E4N57";
+    const storage = { id: "storage", structureType: STRUCTURE_STORAGE, pos: createPos(24, name),
+      store: createStore(30000, 1000000) } as unknown as StructureStorage;
+    const link = { id: "link", structureType: STRUCTURE_LINK, pos: createPos(scenario === "链在远处" ? 27 : 26, name),
+      store: createStore(799, 800) } as unknown as StructureLink;
+    const pile = { id: "drop", amount: 900, resourceType: RESOURCE_ENERGY, pos: createPos(24, name) } as Resource;
+    const room = createRoom({ name, structures: [storage, link], storage,
+      dropped: scenario === "已有相邻掉落" ? [pile] : [],
+      controller: { my: true, level: 7, pos: createPos(scenario === "远离控制器" ? 40 : scenario === "非接收链" ? 22 : 27, name) } as StructureController });
+    if (scenario === "非接收链") Object.assign(storage, { pos: createPos(23, name) });
+    Object.assign(link, { room });
+    Game.rooms[name] = room;
+    const worker = createCreep(room);
+    Object.assign(worker, { memory: { role: scenario === "非工人" ? "upgrader" : "worker" },
+      pos: createPos(25, name), store: createStore(0, 800) });
+    Game.creeps = { [worker.name]: worker };
+    pickupEnergyFromPreferredTarget(worker);
+    if (scenario === "已有相邻掉落") expect(worker.pickup).toHaveBeenCalledWith(pile);
+    else expect(worker.withdraw).toHaveBeenCalledWith(storage, RESOURCE_ENERGY);
+  });
+
   it.each([0, 245, 250])("控制器旁按可领取的余量决定是否回仓，已有预约 %i", reserved => {
     // 图 10 第 49824 tick。有 250 能量的箱子就在工人旁，而仓库取满要走 19 tick。
     const name = "E13S13";

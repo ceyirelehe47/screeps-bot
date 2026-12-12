@@ -229,15 +229,27 @@ function getPreferredEnergyPickupCandidates(creep: Creep): EnergyPickupTarget[] 
     scored.sort((left, right) => Number(right.amount >= threshold) - Number(left.amount >= threshold) || left.distance - right.distance);
     const first = scored[0];
     const controller = creep.room.controller;
-    if (first && first.distance > 1 && creep.memory.role === "worker" && controller?.my &&
+    if (first && creep.memory.role === "worker" && controller?.my &&
         creep.pos.getRangeTo(controller.pos) <= 3) {
-      const buffer = getProtoControllerLinkContainer(creep.room);
-      const index = buffer ? scored.findIndex(entry => entry.target.id === buffer.id && entry.distance <= 1) : -1;
-      if (buffer && index >= 0) {
-        // 就地取货和切换工作约两帧；远处往返还需两倍的移动距离。按可领取量比较。
-        const local = getAvailablePickupEnergy(creep, buffer);
-        const load = Math.min(creep.store.getFreeCapacity(RESOURCE_ENERGY), first.amount);
-        if (local * first.distance > load) scored.unshift(...scored.splice(index, 1));
+      // 满链发送 800 后接收端通常只有 776。允许一轮传输损耗，避免工人
+      // 绕过相邻接收链反复回仓。保留相邻掉落物优先级，并扣除他人预约。
+      const free = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+      if (first.distance > 1 || first.target.id === creep.room.storage?.id) {
+        const minimum = Math.max(1, free - Math.ceil(free * LINK_LOSS_RATIO));
+        const link = scored.findIndex(({ target, distance }) => distance <= 1 &&
+          "structureType" in target && target.structureType === STRUCTURE_LINK &&
+          getAvailablePickupEnergy(creep, target) >= minimum);
+        if (link > 0) scored.unshift(...scored.splice(link, 1));
+      }
+      if (scored[0].distance > 1) {
+        const buffer = getProtoControllerLinkContainer(creep.room);
+        const index = buffer ? scored.findIndex(entry => entry.target.id === buffer.id && entry.distance <= 1) : -1;
+        if (buffer && index >= 0) {
+          // 就地取货和切换工作约两帧；远处往返还需两倍的移动距离。按可领取量比较。
+          const local = getAvailablePickupEnergy(creep, buffer);
+          const load = Math.min(free, first.amount);
+          if (local * first.distance > load) scored.unshift(...scored.splice(index, 1));
+        }
       }
     }
     return scored.map(entry => entry.target);
