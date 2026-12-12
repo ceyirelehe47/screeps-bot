@@ -12,6 +12,7 @@ import { measureCreepDecision, measureCreepIntent } from "@/runtime/cpuPhaseProf
 import { isReceiverLink } from "@/runtime/linkControl";
 import { getProtoStorageContainer, getProtoControllerLinkContainer } from "@/runtime/roomPlannerConstruction";
 import { getTickContextService } from "@/runtime/runtimeServices";
+import { parseRoomWorkforceConfigIdentity } from "@/runtime/roomWorkforceIdentity";
 import { isSpawnActive } from "@/runtime/tickContext";
 import { getPowerCreepRoomEnergyPolicy } from "@/runtime/powerCreepControl";
 import { isPowerSpawnProcessingEnabledForRoom } from "@/runtime/powerSpawnControl";
@@ -256,11 +257,36 @@ function getPreferredEnergyPickupCandidates(creep: Creep): EnergyPickupTarget[] 
   });
 }
 
+function getWorkerWithdrawalLimit(creep: Creep, free: number): number {
+  const ttl = creep.ticksToLive;
+  if (creep.memory.role !== "worker" || typeof creep.memory.configName !== "string" || ttl === undefined ||
+      !Number.isSafeInteger(ttl) || ttl < 1 || ttl > free || !creep.room.controller?.my ||
+      creep.pos.getRangeTo(creep.room.controller.pos) > 3) return free;
+  const identity = parseRoomWorkforceConfigIdentity(creep.memory.configName);
+  if (identity?.role !== "worker" || identity.roomName !== creep.room.name) return free;
+  // 本帧提取的能量下帧才能使用。无工地时，升级和修理每个有效 WORK 每帧最多消耗 1 能量。
+  if (ttl === 1) return 0;
+  const work = creep.getActiveBodyparts(WORK);
+  if (work <= 0) return 0;
+  const limit = work * (ttl - 1);
+  if (limit >= free) return free;
+  const room = getTickContextService().getRoomContext(creep.room);
+  return room && room.getConstructionSites().length === 0 ? limit : free;
+}
+
 export function pickupEnergyFromPreferredTarget(
   creep: Creep,
   moveOptions: MoveToTargetOptions = {},
 ): PickupResult {
-  const desiredAmount = creep.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+  const free = creep.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0;
+  const limit = getWorkerWithdrawalLimit(creep, free);
+  if (limit === 0 && free > 0) {
+    releasePickupReservation(creep);
+    return { picked: false, outOfRange: false };
+  }
+  // 掉落物不能指定拾取量，墓碑和废墟也保留原回收策略。只有建筑取能缩小预约。
+  const reserve = (target: EnergyPickupTarget) =>
+    reservePickupTarget(creep, target, "structureType" in target ? limit : free);
 
   let sourceTarget = getReservedPickupTarget(creep) as EnergyPickupTarget | null;
   if (sourceTarget && shouldRestrictToSafeZone(creep) && !isPositionAllowedForCreep(creep, sourceTarget.pos)) {
@@ -268,7 +294,7 @@ export function pickupEnergyFromPreferredTarget(
     sourceTarget = null;
   }
 
-  if (sourceTarget && !reservePickupTarget(creep, sourceTarget, desiredAmount)) {
+  if (sourceTarget && !reserve(sourceTarget)) {
     releasePickupReservation(creep, sourceTarget.id);
     sourceTarget = null;
   }
@@ -276,7 +302,7 @@ export function pickupEnergyFromPreferredTarget(
   if (!sourceTarget) {
     const candidates = getPreferredEnergyPickupCandidates(creep);
     for (const candidate of candidates) {
-      if (reservePickupTarget(creep, candidate, desiredAmount)) {
+      if (reserve(candidate)) {
         sourceTarget = candidate;
         break;
       }
@@ -307,7 +333,7 @@ export function pickupEnergyFromPreferredTarget(
   }
 
   const amount = getPickupReservationClaimAmount(creep, sourceTarget.id);
-  const nativeAmount = Math.min(desiredAmount, sourceTarget.store.getUsedCapacity(RESOURCE_ENERGY));
+  const nativeAmount = Math.min(free, sourceTarget.store.getUsedCapacity(RESOURCE_ENERGY));
   const withdrawCode = amount > 0
     ? measureCreepIntent(() => executeTreasuryFencedTerminalCargo(sourceTarget, () => amount < nativeAmount
       ? creep.withdraw(sourceTarget, RESOURCE_ENERGY, amount) : creep.withdraw(sourceTarget, RESOURCE_ENERGY)))

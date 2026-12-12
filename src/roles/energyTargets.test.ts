@@ -9,7 +9,7 @@ jest.mock("@/runtime/safeZone", () => ({
 
 import { getEnergyStoreTarget, pickupEnergyFromPreferredTarget } from "@/roles/energyTargets";
 import { clearCreepAssignmentStateForTest } from "@/runtime/creepAssignmentState";
-import { clearPickupReservationStoreForTest, reservePickupTarget } from "@/runtime/energyPickupReservation";
+import { clearPickupReservationStoreForTest, getAvailablePickupEnergy, getPickupReservationClaimAmount, reservePickupTarget } from "@/runtime/energyPickupReservation";
 import { isDefenseMode } from "@/runtime/defenseMode";
 import { getSafeZone } from "@/runtime/safeZone";
 import { resetPowerCreepControlCacheForTest } from "@/runtime/powerCreepControl";
@@ -55,6 +55,7 @@ function createRoom(options: {
   myStructures?: Structure<StructureConstant>[];
   structures?: Structure<StructureConstant>[];
   dropped?: Resource[];
+  sites?: ConstructionSite[];
   tombstones?: Tombstone[];
   ruins?: Ruin[];
   storage?: StructureStorage | null;
@@ -82,6 +83,10 @@ function createRoom(options: {
 
       if (type === FIND_DROPPED_RESOURCES) {
         return options.dropped ?? [];
+      }
+
+      if (type === FIND_CONSTRUCTION_SITES) {
+        return options.sites ?? [];
       }
 
       if (type === FIND_TOMBSTONES) {
@@ -129,6 +134,83 @@ describe("energyTargets", () => {
     (Game as Game & { powerCreeps: Record<string, PowerCreep> }).powerCreeps = {};
     resetPowerCreepControlCacheForTest();
     clearSpawnActiveCacheForTest();
+  });
+
+  describe("控制器旁工人的末次补给", () => {
+    function setup(ttl = 8, options: { site?: boolean; drop?: boolean } = {}) {
+      const name = "E4N57";
+      const storage = { id: "storage", structureType: STRUCTURE_STORAGE, pos: createPos(24, name),
+        store: createStore(800, 1000000) } as unknown as StructureStorage;
+      const pile = { id: "pile", pos: createPos(25, name), resourceType: RESOURCE_ENERGY, amount: 800 } as Resource;
+      const room = createRoom({ name, structures: [storage], storage, dropped: options.drop ? [pile] : [],
+        sites: options.site ? [{ my: true } as ConstructionSite] : [],
+        controller: { my: true, level: 7, pos: createPos(27, name) } as StructureController });
+      Game.rooms[name] = room;
+      const worker = createCreep(room);
+      Object.assign(worker, { memory: { role: "worker", configName: "E4N57:worker:0" }, ticksToLive: ttl,
+        getActiveBodyparts: (part: BodyPartConstant) => part === WORK ? 16 : 0, store: createStore(0, 800) });
+      const other = createCreep(room);
+      Object.assign(other, { name: "other" });
+      Game.creeps = { [worker.name]: worker, [other.name]: other };
+      return { room, storage, pile, worker, other };
+    }
+
+    it.each([[8, 112], [2, 16], [50, 784]])("剩余 %i tick 时只预约和提取后续能消耗的 %i", (ttl, amount) => {
+      const { worker, storage, other } = setup(ttl);
+      expect(pickupEnergyFromPreferredTarget(worker).picked).toBe(true);
+      expect(worker.withdraw).toHaveBeenCalledWith(storage, RESOURCE_ENERGY, amount);
+      expect(getPickupReservationClaimAmount(worker, storage.id)).toBe(amount);
+      expect(getAvailablePickupEnergy(other, storage)).toBe(800 - amount);
+    });
+
+    it("已有预约也缩减到本次上限，临终一帧直接释放", () => {
+      const { worker, storage, other } = setup();
+      expect(reservePickupTarget(worker, storage, 800)).toBe(true);
+      const original = Game.getObjectById;
+      try {
+        Game.getObjectById = jest.fn(() => storage) as unknown as Game["getObjectById"];
+        pickupEnergyFromPreferredTarget(worker);
+        expect(worker.withdraw).toHaveBeenCalledWith(storage, RESOURCE_ENERGY, 112);
+        worker.ticksToLive = 1;
+        expect(pickupEnergyFromPreferredTarget(worker).picked).toBe(false);
+        expect(worker.withdraw).toHaveBeenCalledTimes(1);
+        expect(getAvailablePickupEnergy(other, storage)).toBe(800);
+      } finally {
+        Game.getObjectById = original;
+      }
+    });
+
+    it("实际余量小于临终上限时继续尊重其他单位的预约", () => {
+      const { worker, storage, other } = setup();
+      reservePickupTarget(other, storage, 741);
+      pickupEnergyFromPreferredTarget(worker);
+      expect(worker.withdraw).toHaveBeenCalledWith(storage, RESOURCE_ENERGY, 59);
+    });
+
+    it("WORK 已全部损坏时不占用补给", () => {
+      const { worker, storage, other } = setup();
+      Object.assign(worker, { getActiveBodyparts: () => 0 });
+      expect(pickupEnergyFromPreferredTarget(worker).picked).toBe(false);
+      expect(worker.withdraw).not.toHaveBeenCalled();
+      expect(getAvailablePickupEnergy(other, storage)).toBe(800);
+    });
+
+    it("掉落物无法指定数量，保留按实际容量预约和拾取", () => {
+      const { worker, pile } = setup(8, { drop: true });
+      pickupEnergyFromPreferredTarget(worker);
+      expect(worker.pickup).toHaveBeenCalledWith(pile);
+      expect(getPickupReservationClaimAmount(worker, pile.id)).toBe(800);
+    });
+
+    it.each(["工地", "远离控制器", "跨房岗位", "其他角色", "足够寿命", "未知寿命"])("%s 时保留原取能量", kind => {
+      const { worker, storage } = setup(kind === "足够寿命" ? 51 : 8, { site: kind === "工地" });
+      if (kind === "远离控制器") Object.assign(worker.room.controller!, { pos: createPos(40, worker.room.name) });
+      if (kind === "跨房岗位") worker.memory.configName = "E3N54:worker:0";
+      if (kind === "其他角色") worker.memory.role = "upgrader";
+      if (kind === "未知寿命") worker.ticksToLive = undefined;
+      pickupEnergyFromPreferredTarget(worker);
+      expect(worker.withdraw).toHaveBeenCalledWith(storage, RESOURCE_ENERGY);
+    });
   });
 
   it.each([
