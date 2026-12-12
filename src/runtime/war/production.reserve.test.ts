@@ -92,3 +92,21 @@ it("八级房控制器队伍按 12000 预算组装 18 对 CLAIM 和 MOVE，七�
   ensureControllerAttackConfig(task);
   expect(body()).toHaveLength(16);
 });
+
+it("母房进入 RESERVE 且未开 boost gate 时，自动释放已有 boost 准备占用以恢复母房合成", () => {
+  const { task } = setup();
+  const release = jest.spyOn(boosts, "releaseBoostLabs").mockImplementation(() => {});
+  const prepare = jest.spyOn(boosts, "prepareBoosts");
+  task.boostLabs = ["lab-1", "lab-2"];
+  Memory.runtime = {
+    powerBankBoost: {
+      boost: { taskId: "boost", sourceRoomName: "W1N1", labs: {} },
+    },
+  } as unknown as Memory["runtime"];
+
+  expect(prepareCombatSquad(task)).toBe(false);
+  expect(prepare).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledWith("boost", "W1N1");
+  expect(task.boostLabs).toEqual([]);
+});

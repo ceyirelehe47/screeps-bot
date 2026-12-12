@@ -439,6 +439,26 @@ function setBinding(bindings: SynthesisBindingStore, targetRoomName: string, res
   };
 }
 
+function getDonorOwnSynthesisReserve(roomName: string, resource: ResourceConstant): number {
+  const roomState = Memory.runtime?.synthesisControl?.rooms?.[roomName];
+  if (!roomState || roomState.boostPause !== undefined) {
+    return 0;
+  }
+  if (roomState.stage !== "acquiring" && roomState.stage !== "loading" && roomState.stage !== "synthesizing") {
+    return 0;
+  }
+  const batch = typeof roomState.batchSize === "number" && Number.isFinite(roomState.batchSize) && roomState.batchSize > 0
+    ? roomState.batchSize
+    : 0;
+  if (batch <= 0) {
+    return 0;
+  }
+  let need = 0;
+  if (roomState.reagentA === resource) need += batch;
+  if (roomState.reagentB === resource) need += batch;
+  return need;
+}
+
 function selectDonor(
   targetRoom: Room,
   resource: ResourceConstant,
@@ -462,11 +482,12 @@ function selectDonor(
 
       const total = roomResourceAmount(room, resource);
       const reserve = getResourceReserve(room.name, resource);
+      const ownSynthesisReserve = getDonorOwnSynthesisReserve(room.name, resource);
       const outgoing = transferTasks.getOutgoingAmount(room.name, resource);
       const holderId = `synthesis:${targetRoom.name}:${resource}`;
       const reserved = getReservedProductionAmountExcludingHolder(room.name, resource, holderId);
       const snapshot = collectResourceControlSnapshots([resource], [room])[0];
-      const exportable = Math.max(0, Math.min(total - reserve - reserved,
+      const exportable = Math.max(0, Math.min(total - reserve - reserved - ownSynthesisReserve,
         snapshot ? getResourceControlDonorAvailable(snapshot, resource) : 0) - outgoing);
       if (exportable <= 0) {
         return undefined;

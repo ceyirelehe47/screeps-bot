@@ -530,7 +530,13 @@ export function prepareCombatSquad(task: WarTask): boolean {
 
   const generation = ensureActiveGeneration(task);
   if (generation.phase === "deployed") return true;
-  if (!canStartOutboundMission(task.sourceRoom) && !canContinueWarMission(task)) return false;
+  if (!canStartOutboundMission(task.sourceRoom) && !canContinueWarMission(task)) {
+    if (generation.boostGateOpenedAt === undefined && Memory.runtime?.powerBankBoost?.[generation.boostTaskId]) {
+      releaseBoostLabs(generation.boostTaskId, task.sourceRoom);
+      task.boostLabs = [];
+    }
+    return false;
+  }
   if (generation.boostGateOpenedAt !== undefined) {
     const remainingAmounts = getGenerationRemainingBoostAmounts(task, generation);
     const result = prepareBoosts(

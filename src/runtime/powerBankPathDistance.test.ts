@@ -164,7 +164,7 @@ describe("Power Bank 静态完整路径测量", () => {
     expect(measure(second)).toEqual({ status: "pending", reason: "budget", retryAt: 1_001 });
     expect(canMeasure()).toBe(false);
     Game.time = 1_001;
-    search.mockReturnValue({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockReturnValue({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     const deferred = measure(second);
     expect(deferred).toEqual({ status: "pending", reason: "path_incomplete", retryAt: 1_101 });
     expect(measure(second)).toBe(deferred);
@@ -182,7 +182,7 @@ describe("Power Bank 静态完整路径测量", () => {
       requests: 8, unknownMiss: 3, expired: 1, worldInvalidated: 1, readyHit: 1, pendingHit: 2,
       measurementStarted: 4, budgetWait: 1, ready: 4, pathIncomplete: 3,
       searchCombat: 4, searchOutbound: 3, searchReturn: 3,
-      engineIncomplete: 1, incompleteCombat: 1, incompleteOps: 6_000, opsTotal: 6_900, maxOpsReachedCount: 1,
+      engineIncomplete: 1, incompleteCombat: 1, incompleteOps: 16_000, opsTotal: 16_900, maxOpsReachedCount: 1,
     } });
     expect(data.rows).toHaveLength(1);
     expect(data.rows[0]).toMatchObject({ targetRoom: "W1N1", sourceRoom: "W1N1", counts: data.totals });
@@ -193,7 +193,7 @@ describe("Power Bank 静态完整路径测量", () => {
 
   it("采样诊断区分实际 PF 不完整、坏路径、调用异常和搜索前余量等待", () => {
     Memory.cfg!.cpuProfiler = { enabled: true, sampleInterval: 1 };
-    search.mockImplementationOnce(straightSameRoom).mockReturnValueOnce({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockImplementationOnce(straightSameRoom).mockReturnValueOnce({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     expect(measure(input())).toMatchObject({ status: "pending", reason: "path_incomplete" });
     Game.time += 1;
     search.mockImplementationOnce(straightSameRoom).mockImplementationOnce(straightSameRoom)
@@ -218,7 +218,7 @@ describe("Power Bank 静态完整路径测量", () => {
     expect(data).toBeDefined();
     expect(data.totals).toMatchObject({ requests: 6, measurementStarted: 6,
       searchCombat: 5, searchOutbound: 2, searchReturn: 1,
-      engineIncomplete: 2, incompleteOutbound: 1, incompleteReturn: 1, incompleteOps: 6_000,
+      engineIncomplete: 2, incompleteOutbound: 1, incompleteReturn: 1, incompleteOps: 16_000,
       maxOpsReachedCount: 1, malformedPath: 1, invalidPath: 1, searchCallThrow: 1,
       searchHeadroomWait: 1, pathIncomplete: 4, budgetWait: 1, pathSearchFailed: 1,
     });
@@ -324,7 +324,7 @@ describe("Power Bank 静态完整路径测量", () => {
     });
     expect(search).toHaveBeenCalledTimes(3);
     expect(search.mock.calls[0][1]).toEqual({ pos: candidate.bankPos, range: 1 });
-    expect(search.mock.calls[0][2]).toMatchObject({ plainCost: 2, swampCost: 8, maxOps: 6_000, maxRooms: 1 });
+    expect(search.mock.calls[0][2]).toMatchObject({ plainCost: 2, swampCost: 8, maxOps: 16_000, maxRooms: 1 });
     expect(search.mock.calls[1][2]).toMatchObject({ plainCost: 1, swampCost: 1 });
     expect(search.mock.calls[2][0]).toEqual(pos(12));
     expect(search.mock.calls[2][1]).toEqual({ pos: candidate.returnTargetPos, range: 1 });
@@ -451,7 +451,7 @@ describe("Power Bank 静态完整路径测量", () => {
   });
 
   it("pending 退避只复用完整输入 key，Bank 位置改变仍需新测量", () => {
-    search.mockReturnValue({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockReturnValue({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     expect(measure(input())).toMatchObject({ status: "pending", retryAt: 1_100 });
     Game.time += 1;
     search.mockImplementation(straightSameRoom);
@@ -461,7 +461,7 @@ describe("Power Bank 静态完整路径测量", () => {
   });
 
   it("pending 命中前仍要求有效输入与当前端点视野", () => {
-    search.mockReturnValue({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockReturnValue({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     const candidate = input();
     const deferred = measure(candidate);
     Game.time += 1;
@@ -474,12 +474,12 @@ describe("Power Bank 静态完整路径测量", () => {
     expect(canMeasure()).toBe(true);
   });
 
-  it("engineIncomplete hold 在 +5 tick 不重跑 6000 ops，100 tick 到期才重新测量", () => {
-    search.mockReturnValue({ path: [pos(11)], incomplete: true, ops: 6_000, cost: 2 });
+  it("engineIncomplete hold 在 +5 tick 不重跑 16000 ops，100 tick 到期才重新测量", () => {
+    search.mockReturnValue({ path: [pos(11)], incomplete: true, ops: 16_000, cost: 2 });
     const candidate = input();
     const first = measure(candidate);
     expect(first).toMatchObject({ status: "pending", reason: "path_incomplete" });
-    expect(search.mock.calls[0][2].maxOps).toBe(6_000);
+    expect(search.mock.calls[0][2].maxOps).toBe(16_000);
     Game.time += 5;
     const held = measure(candidate);
     // 先核原生调用数，让旧版在真正重复测量处失败，而非只比新 retryAt 常量。
@@ -496,7 +496,7 @@ describe("Power Bank 静态完整路径测量", () => {
   });
 
   it("engineIncomplete hold 拓扑改变在 100 tick 前失效并重新取得三段合法路径", () => {
-    search.mockReturnValue({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockReturnValue({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     const candidate = input();
     expect(measure(candidate)).toMatchObject({ status: "pending", reason: "path_incomplete" });
     Game.time++;
@@ -510,7 +510,7 @@ describe("Power Bank 静态完整路径测量", () => {
   });
 
   it("engineIncomplete hold 让三个任务各三座 Spawn 的工作集完成首轮而非五 tick 重测前缀", () => {
-    search.mockReturnValue({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockReturnValue({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     const tasks = [13, 14, 15].map(bankX => [8, 9, 10].map(spawnX => ({
       ...input(), bankPos: pos(bankX), sourceSpawnPos: pos(spawnX),
     })));
@@ -531,7 +531,7 @@ describe("Power Bank 静态完整路径测量", () => {
   });
 
   it("engineIncomplete hold 命中仍新查状态，闭房或读取异常不沿用长等待结果", () => {
-    search.mockReturnValue({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockReturnValue({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     expect(measure(input())).toMatchObject({ status: "pending", reason: "path_incomplete" });
     Game.time++;
     (Game.map.getRoomStatus as jest.Mock).mockReturnValue({ status: "closed", timestamp: null });
@@ -545,7 +545,7 @@ describe("Power Bank 静态完整路径测量", () => {
   });
 
   it("engineIncomplete hold 拓扑失效在预算用完时移除旧项，下一 tick 按原门顺序重测", () => {
-    search.mockReturnValue({ path: [], incomplete: true, ops: 6_000, cost: 0 });
+    search.mockReturnValue({ path: [], incomplete: true, ops: 16_000, cost: 0 });
     const candidate = input();
     expect(measure(candidate).status).toBe("pending");
     Game.time++;

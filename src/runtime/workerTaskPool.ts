@@ -44,6 +44,7 @@ const RAMPART_EMERGENCY_TARGET_HITS = 6000;
 const RAMPART_NORMAL_REPAIR_PRIORITY = 320;
 const RAMPART_DEFERRED_REPAIR_PRIORITY = 280;
 const RAMPART_REPAIR_BATCH = 50_000;
+const RAMPART_UPGRADE_SAFE_BASELINE_HITS = 1_000_000;
 type PlannedLayout = { [structureType: string]: { x: number; y: number }[] };
 type StructureWithOptionalOwner = Structure<StructureConstant> & {
   my?: boolean;
@@ -377,6 +378,21 @@ function canDeferOpeningRampartRepair(room: Room, ramparts: readonly StructureRa
   return supplied;
 }
 
+function canDeferRampartRepairForUpgrade(room: Room, ramparts: readonly StructureRampart[]): boolean {
+  const controller = room.controller;
+  if (!controller?.my || controller.level < 4 || controller.level >= 8 || controller.upgradeBlocked) {
+    return false;
+  }
+  if (isDefenseMode(room.name) || ramparts.some((wall) => wall.hits < RAMPART_UPGRADE_SAFE_BASELINE_HITS)) {
+    return false;
+  }
+  const context = getTickContextService().getRoomContext(room);
+  if (context && (context.getHostileCreeps().length > 0 || context.getHostilePowerCreeps().length > 0)) {
+    return false;
+  }
+  return true;
+}
+
 function createRampartRepairTask(rampart: StructureRampart, previousTarget?: number): WorkerTask {
   const targetHits = Math.min(rampart.hitsMax, previousTarget ?? rampart.hits + RAMPART_REPAIR_BATCH);
   const remaining = Math.max(0, targetHits - rampart.hits);
@@ -582,7 +598,9 @@ export function refreshWorkerTasks(): void {
         selectedNormalRampart.hits < activeAssignedNormalRepairTask.repairTargetHits
         ? activeAssignedNormalRepairTask.repairTargetHits : undefined;
       const task = createRampartRepairTask(selectedNormalRampart, previousTarget);
-      if (canDeferOpeningRampartRepair(room, weakRamparts)) task.priority = RAMPART_DEFERRED_REPAIR_PRIORITY;
+      if (canDeferOpeningRampartRepair(room, weakRamparts) || canDeferRampartRepairForUpgrade(room, weakRamparts)) {
+        task.priority = RAMPART_DEFERRED_REPAIR_PRIORITY;
+      }
       upsertTask(room.name, task);
     }
     destroyIllegalStructures(room);

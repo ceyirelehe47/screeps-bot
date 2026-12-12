@@ -39,4 +39,25 @@ describe("原矿停采作为最后手段", () => {
     noBid(46_000);
     expect(shouldPauseNativeMineralHarvest(roomWithMineral(46_000), RESOURCE_CATALYST)).toBe(false);
   });
+
+  it("compact market 活跃时未授权 lane 达到本地囤积上限停采，已授权 lane 仍按实时溢出观测管理", () => {
+    Memory.data = {
+      market: {
+        live: {
+          phase: "active",
+          lanes: [{ roomName: "E4N58", resource: RESOURCE_CATALYST, terminalId: "t1", controllerId: "c1" }],
+        },
+      },
+    } as unknown as Memory["data"];
+
+    expect(shouldPauseNativeMineralHarvest(roomWithMineral(150_000, 300_000), RESOURCE_HYDROGEN)).toBe(true);
+    expect(shouldPauseNativeMineralHarvest(roomWithMineral(149_999, 300_000), RESOURCE_HYDROGEN)).toBe(false);
+
+    const managed = {
+      name: "E4N58",
+      storage: { store: { getUsedCapacity: () => 450_000, getFreeCapacity: () => 500_000 } },
+      terminal: { store: { getUsedCapacity: () => 0 } },
+    } as unknown as Room;
+    expect(shouldPauseNativeMineralHarvest(managed, RESOURCE_CATALYST)).toBe(false);
+  });
 });

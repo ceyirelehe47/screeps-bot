@@ -960,3 +960,93 @@ it("真实合成入口在单房失败后撤回未执行 producer，保留已接�
       s.producer === SYNTHESIS_ROOM_LOGISTICS_PRODUCER && s.observedAt === Game.time)).toBe(true);
   } finally { bad.find = oldFind; resetRuntimeIsolationForTest(); }
 });
+
+it("合成防乒乓：同缺该原料的两个 loading 房间不互抢原料，有富余的房间扣减自身批次后仍可正常供货", () => {
+  resetRuntimeServices(); clearCarrierTaskBoardForTest();
+  Game.time = cadenceTick(1000);
+  Game.creeps = {};
+  Memory.data = {};
+  Memory.cfg = {
+    synthesisControl: {
+      enabled: true,
+      rooms: {
+        E1N57: { enabled: true, reactions: [{ product: RESOURCE_CATALYZED_GHODIUM_ALKALIDE, targetAmount: 5005, batchSize: 5 }] },
+        E6N59: { enabled: true, reactions: [{ product: RESOURCE_CATALYZED_GHODIUM_ALKALIDE, targetAmount: 5170, batchSize: 5 }] },
+      },
+    },
+  };
+  const roomA = createRoomWithResources({
+    name: "E1N57",
+    mineralType: RESOURCE_LEMERGIUM,
+    storageEnergy: 250000,
+    terminalResources: { [RESOURCE_GHODIUM_ALKALIDE]: 3, [RESOURCE_CATALYST]: 1000 },
+  });
+  const roomB = createRoomWithResources({
+    name: "E6N59",
+    mineralType: RESOURCE_KEANIUM,
+    storageEnergy: 250000,
+    terminalResources: { [RESOURCE_CATALYST]: 1000 },
+  });
+  Game.rooms = { E1N57: roomA, E6N59: roomB };
+  const allLabs = [
+    ...(roomA.find(FIND_MY_STRUCTURES) as StructureLab[]),
+    ...(roomB.find(FIND_MY_STRUCTURES) as StructureLab[]),
+  ];
+  Game.getObjectById = jest.fn(id => allLabs.find(lab => lab.id === id) ?? null) as Game["getObjectById"];
+  Memory.runtime = {
+    synthesisControl: {
+      updatedAt: Game.time - 10,
+      generatedTaskCount: 0,
+      failedTaskCount: 0,
+      successfulRunCount: 0,
+      lastActions: [],
+      bindings: {},
+      rooms: {
+        E1N57: {
+          stage: "loading",
+          activeProduct: RESOURCE_CATALYZED_GHODIUM_ALKALIDE,
+          reagentA: RESOURCE_GHODIUM_ALKALIDE,
+          reagentB: RESOURCE_CATALYST,
+          targetAmount: 5005,
+          batchSize: 5,
+          reagentLabIds: (roomA.find(FIND_MY_STRUCTURES) as StructureLab[]).slice(0, 2).map(l => l.id),
+          productLabIds: (roomA.find(FIND_MY_STRUCTURES) as StructureLab[]).slice(2).map(l => l.id),
+          successfulRuns: 0,
+          pendingTasks: 0,
+          lastTransitionAt: Game.time - 10,
+        },
+        E6N59: {
+          stage: "loading",
+          activeProduct: RESOURCE_CATALYZED_GHODIUM_ALKALIDE,
+          reagentA: RESOURCE_GHODIUM_ALKALIDE,
+          reagentB: RESOURCE_CATALYST,
+          targetAmount: 5170,
+          batchSize: 5,
+          reagentLabIds: (roomB.find(FIND_MY_STRUCTURES) as StructureLab[]).slice(0, 2).map(l => l.id),
+          productLabIds: (roomB.find(FIND_MY_STRUCTURES) as StructureLab[]).slice(2).map(l => l.id),
+          successfulRuns: 0,
+          pendingTasks: 0,
+          lastTransitionAt: Game.time - 10,
+        },
+      },
+    },
+  } as unknown as Memory["runtime"];
+
+  runSynthesisControl();
+  const tasks = getResourceTransferTaskListSorted();
+  expect(tasks.filter(t => t.resource === RESOURCE_GHODIUM_ALKALIDE)).toHaveLength(0);
+
+  // 当 E1N57 拥有超过自身 batchSize 的富余量时，扣除自身 5 单位后仍可正常支援 E6N59
+  const { createMockStore } = require("@mock/powerBank");
+  Object.assign(roomA.terminal!, { store: createMockStore({ energy: 30000, [RESOURCE_GHODIUM_ALKALIDE]: 10, [RESOURCE_CATALYST]: 1000 }) });
+  Game.time = cadenceTick(1020);
+  resetRuntimeServices();
+  runSynthesisControl();
+  const tasksWithSurplus = getResourceTransferTaskListSorted().filter(t => t.resource === RESOURCE_GHODIUM_ALKALIDE);
+  expect(tasksWithSurplus).toHaveLength(1);
+  expect(tasksWithSurplus[0]).toMatchObject({
+    fromRoomName: "E1N57",
+    toRoomName: "E6N59",
+    amount: 5,
+  });
+});
