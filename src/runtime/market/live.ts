@@ -9,15 +9,55 @@ import { productionSellableAmount } from "@/runtime/market/surplus";
 import { planCompactMarket, type CompactMarketLane, type CompactMarketPlan } from "@/runtime/market/planner";
 import { resolveCompactLivePolicy, type CompactMarketConfig, type MarketResource } from "@/runtime/market/policy";
 import { quoteNetDeal } from "@/runtime/market/pricing";
-import { compactConfiguration, compactCount, compactLanePresent, compactLegacyQuietReason, compactRecord, validCompactLane, validCompactLiveState, validCompactReceipt, type CompactMarketLiveState, type CompactLiveReceipt, type CompactLivePending } from "@/runtime/market/liveState";
+import { compactConfiguration, compactCount, compactLanePresent, compactLegacyQuietReason, compactRecord, MAX_COMPACT_BLOCKED_COUNTERPARTIES, validCompactLane, validCompactLiveState, validCompactReceipt, type CompactCounterpartyBlock, type CompactMarketLiveState, type CompactLiveReceipt, type CompactLivePending } from "@/runtime/market/liveState";
 import type { MarketSaleAutomationResult } from "@/runtime/marketSaleAutomation";
 import type { MarketTerminalEnergyAuthorizationRead } from "@/runtime/resourceTerminalLogistics";
 import { hasTreasuryTerminalFence } from "@/runtime/treasuryTaskCommitmentBridge";
 import { readLiveMarketBaseTerminal } from "@/runtime/marketBaseResourceReadiness";
 
 const ACTOR = "market:compact";
+export const COMPACT_COUNTERPARTY_BLOCK_TICKS = 50_000;
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 const historyCache = new Map<string, { tick: number; date: string; rows: PriceHistory[] }>();
+
+function pruneBlockedCounterparties(state: CompactMarketLiveState, tick: number): void {
+  if (!Array.isArray(state.blockedCounterparties)) return;
+  const active = state.blockedCounterparties.filter(entry => entry.until > tick);
+  if (active.length) state.blockedCounterparties = active;
+  else delete state.blockedCounterparties;
+}
+
+function recordBlockedCounterparty(state: CompactMarketLiveState, block: CompactCounterpartyBlock): void {
+  const list = Array.isArray(state.blockedCounterparties) ? [...state.blockedCounterparties] : [];
+  const existing = list.find(entry =>
+    (block.orderId !== undefined && entry.orderId === block.orderId) ||
+    (block.roomName !== undefined && entry.roomName === block.roomName));
+  if (existing) {
+    if (block.orderId) existing.orderId = block.orderId;
+    if (block.roomName) existing.roomName = block.roomName;
+    existing.until = Math.max(existing.until, block.until);
+    existing.at = Math.max(existing.at, block.at);
+    existing.reason = block.reason;
+  } else {
+    list.push({ ...block });
+  }
+  list.sort((a, b) => b.until - a.until);
+  state.blockedCounterparties = list.slice(0, MAX_COMPACT_BLOCKED_COUNTERPARTIES);
+}
+
+export function isCompactCounterpartyBlocked(
+  state: CompactMarketLiveState | undefined,
+  orderId: string | undefined,
+  orderRoom: string | undefined,
+  tick: number,
+): boolean {
+  const list = state?.blockedCounterparties;
+  if (!Array.isArray(list) || !list.length) return false;
+  return list.some(entry =>
+    entry.until > tick && (
+      (orderId !== undefined && entry.orderId === orderId) ||
+      (orderRoom !== undefined && entry.roomName === orderRoom)));
+}
 
 function note(state: CompactMarketLiveState, reason: string): void {
   state.lastReason = reason;
@@ -103,6 +143,18 @@ export function reconcileCompactMarketPending(state: CompactMarketLiveState): vo
     return;
   }
   const row = matches[0];
+  if (matches.length === 1 && row.transactionId && compactCount(row.amount) && row.amount >= 1 && row.amount <= pending.amount &&
+      row.order?.type === ORDER_BUY && !state.receipts.some(receipt => receipt.transactionId === row.transactionId) &&
+      Number.isFinite(row.order.price) && row.order.price >= 0 && priceToMilliDown(row.order.price) < pending.grossPriceMilli) {
+    recordBlockedCounterparty(state, {
+      orderId: pending.orderId,
+      roomName: pending.orderRoom,
+      until: pending.attemptAt + COMPACT_COUNTERPARTY_BLOCK_TICKS,
+      reason: "price_drop_mismatch",
+      at: pending.attemptAt,
+    });
+    state.blocker = "reconcile_mismatch"; return;
+  }
   if (matches.length !== 1 || !row.transactionId || !compactCount(row.amount) || row.amount < 1 || row.amount > pending.amount || row.order?.type !== ORDER_BUY || priceToMilliDown(row.order.price) < pending.grossPriceMilli || state.receipts.some(receipt => receipt.transactionId === row.transactionId)) {
     state.blocker = "reconcile_mismatch"; return;
   }
@@ -132,6 +184,7 @@ export function runCompactMarketPreflight(): MarketSaleAutomationResult {
     if (state) {
       // 即使 mode=off、配置失配或旧入口被误开，也先对账、继续保留实物暴露。
       state.receipts = state.receipts.filter(row => row.tick >= Game.time - 30_000);
+      pruneBlockedCounterparties(state, Game.time);
       reconcileCompactMarketPending(state);
     }
     const quietReason = compactLegacyQuietReason();
@@ -259,7 +312,7 @@ export function runCompactMarketLive(dependencies: CompactMarketLiveDependencies
     const planningStarted = Game.cpu.getUsed();
     const costs = new Map<string, number>();
     const plan: CompactMarketPlan = planCompactMarket({ tick: Game.time, energyPrice, lanes: plannedLanes, books: resources.map(resource => ({ resource, complete: true,
-      orders: rawBooks.get(resource)!.filter(row => row.type === ORDER_BUY).map(row => ({ ...row, type: "buy" as const })), ownOrderIds: Object.keys(Game.market.orders) })), minDealAmount: 1, fitTransactionEnergy: true,
+      orders: rawBooks.get(resource)!.filter(row => row.type === ORDER_BUY && !isCompactCounterpartyBlocked(state, row.id, row.roomName, Game.time)).map(row => ({ ...row, type: "buy" as const })), ownOrderIds: Object.keys(Game.market.orders) })), minDealAmount: 1, fitTransactionEnergy: true,
       transactionEnergy: (amount, from, to) => { const key = `${amount}:${from}:${to}`; if (!costs.has(key)) costs.set(key, Game.market.calcTransactionCost(amount, from, to)); return costs.get(key); },
       shouldStop: () => Game.cpu.getUsed() - planningStarted > (config.maxCpu ?? 3) || Game.cpu.getUsed() - started > 15 });
     const budgetExceeded = Game.cpu.getUsed() - planningStarted > (config.maxCpu ?? 3) || Game.cpu.getUsed() - started > 15;
@@ -279,6 +332,7 @@ export function runCompactMarketLive(dependencies: CompactMarketLiveDependencies
     const fee = Game.market.calcTransactionCost(selected.amount, selected.roomName, selected.orderRoom);
     const worst = Game.market.calcTransactionCost(1, selected.roomName, selected.orderRoom);
     if (!order || order.type !== ORDER_BUY || order.resourceType !== selected.resource || order.roomName !== selected.orderRoom || Game.market.orders[order.id] ||
+        isCompactCounterpartyBlocked(state, order.id, order.roomName, Game.time) ||
         order.amount < selected.amount || order.remainingAmount < selected.amount || priceToMilliDown(order.price) !== selected.grossPriceMilli ||
         fresh.globalBlocked || !fresh.fresh || !entry?.fresh || entry.blocked || entry.observedAt !== Game.time || entry.expiresAt < Game.time ||
         productionSellableAmount(entry, Game.time, lane.policy.reserve) < selected.amount || !compactLanePresent(pinned) || !terminal || terminal.cooldown !== 0 ||

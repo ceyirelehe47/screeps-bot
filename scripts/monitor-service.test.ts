@@ -1728,4 +1728,176 @@ describe("monitor-service Hub protection projection", () => {
       });
     }
   });
+
+  it("exposes compactMarket live state, blocker, and blockedCounterparties in monitor output", () => {
+    const temporaryDirectory = mkdtempSync(
+      resolve(tmpdir(), "screeps-monitor-compact-market-"),
+    );
+    try {
+      const fixturePath = resolve(temporaryDirectory, "fixture.json");
+      const fixture = {
+        analytics: {
+          production: {
+            E4N58: {
+              updatedAt: 75504929,
+              latest: {
+                tick: 75504929,
+                looseEnergy: 0,
+                storedEnergy: 250000,
+                sourceEnergy: 3000,
+                workerCount: 1,
+                carrierCount: 1,
+                harvesterCount: 0,
+              },
+            },
+          },
+        },
+        data: {
+          market: {
+            v: 1,
+            live: {
+              phase: "active",
+              blocker: "reconcile_mismatch",
+              lastReason: "submitted",
+              lastPreflightAt: 75432899,
+              lastPlanningAt: 75432899,
+              lastCompleteAt: 75432899,
+              lastDealAt: 75432889,
+              attempts: 2775,
+              confirmed: 2713,
+              confirmedAmount: 3304391,
+              confirmedNetCreditsMilli: 1521842025530,
+              confirmedEnergy: 2257008,
+              lanes: [
+                { roomName: "E4N58", resource: "X" },
+                { roomName: "E1N57", resource: "L" },
+              ],
+              pending: {
+                requestId: "compact:75432899:2775",
+                roomName: "E4N58",
+                resource: "X",
+                orderId: "6b167e618460f400134a177c",
+                orderRoom: "W29N41",
+                amount: 1474,
+                grossPriceMilli: 438912,
+                attemptAt: 75432899,
+                status: "submitted",
+              },
+              blockedCounterparties: [
+                {
+                  orderId: "6b167e618460f400134a177c",
+                  roomName: "W29N41",
+                  until: 75482899,
+                  reason: "price_drop_mismatch",
+                  at: 75432899,
+                },
+              ],
+              audit: [
+                { tick: 75432889, reason: "submitted" },
+                { tick: 75432890, reason: "confirmed" },
+                { tick: 75432899, reason: "submitted" },
+              ],
+            },
+          },
+        },
+      };
+      writeFileSync(fixturePath, JSON.stringify(fixture), "utf8");
+
+      const run = spawnSync(
+        process.execPath,
+        [
+          MONITOR_SCRIPT,
+          "--once",
+          "--memory-fixture",
+          fixturePath,
+          "--segment-id",
+          "off",
+          "--output",
+          "off",
+          "--no-http",
+        ],
+        {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          timeout: 15_000,
+        },
+      );
+      expect(run.status).toBe(0);
+      const jsonStart = run.stdout.indexOf("{");
+      const payload = JSON.parse(run.stdout.slice(jsonStart));
+      expect(payload.memory.compactMarket).toEqual({
+        available: true,
+        phase: "active",
+        blocker: "reconcile_mismatch",
+        lastReason: "submitted",
+        lastPreflightAt: 75432899,
+        lastPlanningAt: 75432899,
+        lastCompleteAt: 75432899,
+        lastDealAt: 75432889,
+        attempts: 2775,
+        confirmed: 2713,
+        confirmedAmount: 3304391,
+        confirmedNetCreditsMilli: 1521842025530,
+        confirmedEnergy: 2257008,
+        laneCount: 2,
+        lanes: ["E4N58:X", "E1N57:L"],
+        pending: {
+          requestId: "compact:75432899:2775",
+          roomName: "E4N58",
+          resource: "X",
+          orderId: "6b167e618460f400134a177c",
+          orderRoom: "W29N41",
+          amount: 1474,
+          grossPriceMilli: 438912,
+          attemptAt: 75432899,
+          status: "submitted",
+        },
+        blockedCounterpartyCount: 1,
+        blockedCounterparties: [
+          {
+            orderId: "6b167e618460f400134a177c",
+            roomName: "W29N41",
+            until: 75482899,
+            reason: "price_drop_mismatch",
+            at: 75432899,
+          },
+        ],
+        recentAudit: [
+          { tick: 75432889, reason: "submitted" },
+          { tick: 75432890, reason: "confirmed" },
+          { tick: 75432899, reason: "submitted" },
+        ],
+      });
+
+      const service = spawnSync(
+        process.execPath,
+        [
+          MONITOR_SCRIPT,
+          "--memory-fixture",
+          fixturePath,
+          "--segment-id",
+          "off",
+          "--output",
+          "off",
+          "--no-http",
+        ],
+        {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          timeout: 3_000,
+        },
+      );
+      const memoryLogLine = service.stdout
+        .split("\n")
+        .find((line) => line.startsWith("[monitor][memory]"));
+      expect(memoryLogLine).toContain(
+        "compactMarket=active blocker=reconcile_mismatch pending=1 confirmed=2713 lastDeal=75432889 blockedCp=1",
+      );
+    } finally {
+      rmSync(temporaryDirectory, {
+        recursive: true,
+        force: true,
+      });
+    }
+  });
 });

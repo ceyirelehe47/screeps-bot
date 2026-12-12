@@ -1,4 +1,4 @@
-import { runCompactMarketLive, runCompactMarketPreflight, compactMarketReadiness, type CompactMarketLiveDependencies } from "@/runtime/market/live";
+import { COMPACT_COUNTERPARTY_BLOCK_TICKS, runCompactMarketLive, runCompactMarketPreflight, compactMarketReadiness, type CompactMarketLiveDependencies } from "@/runtime/market/live";
 import { compactConfiguration, compactMarketOwnsExecution, compactMarketExposure, validCompactLiveState, type CompactMarketLiveState } from "@/runtime/market/liveState";
 import { MARKET_RESOURCES, resolveCompactMarketPolicy } from "@/runtime/market/policy";
 import { resolveMarketSaleAutomationConfig } from "@/runtime/marketSaleConfig";
@@ -410,5 +410,59 @@ describe("精简市场正式执行与交接", () => {
     delete (Memory.runtime!.resourceControl as any).rooms[roomName].marketEnergyReadiness;
     runCompactMarketLive(deps); expect(state.lastPlanningAt).toBeUndefined();
     next(); expect(runCompactMarketLive(deps).writes).toBe(1);
+  });
+  it("同tick对手降价触发reconcile_mismatch时幂等拉黑该单与对手房，解锁后跳过并在过期后自动清理", () => {
+    runCompactMarketLive(deps);
+    const attemptAt = state.pending!.attemptAt;
+    Game.market.outgoingTransactions = [{ ...transaction(), order: { id: order.id, type: ORDER_BUY, price: 0.145 } }];
+    next(); runCompactMarketPreflight();
+    next(); runCompactMarketPreflight();
+    expect(state.blocker).toBe("reconcile_mismatch");
+    expect(state.pending).toBeDefined();
+    expect(state.confirmed).toBe(0);
+    expect(state.blockedCounterparties).toEqual([{
+      orderId: "bid",
+      roomName: "W1N1",
+      until: attemptAt + COMPACT_COUNTERPARTY_BLOCK_TICKS,
+      reason: "price_drop_mismatch",
+      at: attemptAt,
+    }]);
+    expect(validCompactLiveState(state)).toBe(true);
+
+    // 模拟运维复核后解锁：同一对手房的新旧买单在冷却期内均被跳过，转而成交安全买单。
+    delete state.pending;
+    delete state.blocker;
+    Game.market.outgoingTransactions = [];
+    const sameRoomOtherOrder = { ...order, id: "bid-same-room", price: 1100 };
+    const safeOrder = { ...order, id: "bid-safe", roomName: "E9N9", price: 980 };
+    (Game.market.getAllOrders as jest.Mock).mockReturnValue([order, sameRoomOtherOrder, safeOrder]);
+    (Game.market.getOrderById as jest.Mock).mockImplementation((id: string) =>
+      [order, sameRoomOtherOrder, safeOrder].find(row => row.id === id));
+    next(5);
+    expect(runCompactMarketLive(deps).writes).toBe(1);
+    expect(state.pending?.orderId).toBe("bid-safe");
+    expect(state.pending?.orderRoom).toBe("E9N9");
+
+    // 冷却到期后自动清理黑名单，允许恢复评估。
+    delete state.pending;
+    (Game.market.getAllOrders as jest.Mock).mockReturnValue([order]);
+    (Game.market.getOrderById as jest.Mock).mockReturnValue(order);
+    next(COMPACT_COUNTERPARTY_BLOCK_TICKS);
+    expect(runCompactMarketLive(deps).writes).toBe(1);
+    expect(state.blockedCounterparties).toBeUndefined();
+    expect(state.pending?.orderId).toBe("bid");
+  });
+  it("黑名单状态校验拒绝非法条目，且第二读命中黑名单时拒单", () => {
+    (state as any).blockedCounterparties = [{ until: 20000, at: 10000, reason: "price_drop_mismatch" }];
+    expect(validCompactLiveState(state)).toBe(false);
+    delete state.blockedCounterparties;
+    expect(validCompactLiveState(state)).toBe(true);
+    (Game.market.getOrderById as jest.Mock).mockImplementation(() => {
+      state.blockedCounterparties = [{ orderId: order.id, roomName: order.roomName, until: Game.time + 1000, at: Game.time, reason: "price_drop_mismatch" }];
+      return order;
+    });
+    expect(runCompactMarketLive(deps).writes).toBe(0);
+    expect(Game.market.deal).not.toHaveBeenCalled();
+    expect(state.pending).toBeUndefined();
   });
 });

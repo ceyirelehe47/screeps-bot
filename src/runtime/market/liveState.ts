@@ -32,6 +32,13 @@ export interface CompactLivePending extends CompactMarketCandidate {
   terminalBefore?: { id: string; resource: number; energy: number };
   status: "prepared" | "submitted" | "unknown";
 }
+export interface CompactCounterpartyBlock {
+  orderId?: string;
+  roomName?: string;
+  until: number;
+  reason: string;
+  at: number;
+}
 export interface CompactMarketLiveState extends MarketSalePricingDataStore {
   v: 1;
   configuration: string;
@@ -59,6 +66,7 @@ export interface CompactMarketLiveState extends MarketSalePricingDataStore {
   selected?: CompactMarketCandidate;
   blocker?: string;
   lastReason?: string;
+  blockedCounterparties?: CompactCounterpartyBlock[];
   cpu?: { last: number; max: number };
 }
 export const compactRecord = (value: unknown): value is Record<string, any> =>
@@ -67,6 +75,7 @@ export const compactCount = (value: unknown): value is number => Number.isSafeIn
 const roomName = (value: unknown): value is string => typeof value === "string" && /^[WE]\d+[NS]\d+$/.test(value);
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 200;
 const MAX_COMPACT_LANES = 128;
+export const MAX_COMPACT_BLOCKED_COUNTERPARTIES = 64;
 
 /** ownership 是粘性的；mode=off 只停止新单，不让旧执行器在 pending 中复活。 */
 export function compactMarketOwnsExecution(): boolean {
@@ -97,6 +106,12 @@ export function validCompactPending(row: unknown): row is CompactLivePending {
     compactCount(row.floorMilli) && row.floorMilli > 0 && compactCount(row.netCreditsMilli) &&
     Number.isFinite(row.energyPrice) && row.energyPrice > 0 && ["prepared", "submitted", "unknown"].includes(row.status);
 }
+export function validCompactCounterpartyBlock(row: unknown): row is CompactCounterpartyBlock {
+  if (!compactRecord(row) || !compactCount(row.until) || !compactCount(row.at) || !text(row.reason)) return false;
+  if (row.orderId !== undefined && !text(row.orderId)) return false;
+  if (row.roomName !== undefined && !roomName(row.roomName)) return false;
+  return row.orderId !== undefined || row.roomName !== undefined;
+}
 export function validCompactLiveState(value: unknown): value is CompactMarketLiveState {
   if (!compactRecord(value) || value.v !== 1 || !["quiescing", "active"].includes(value.phase) ||
       typeof value.configuration !== "string" || value.configuration.length > 5000 || !compactRecord(value.activation) ||
@@ -110,6 +125,7 @@ export function validCompactLiveState(value: unknown): value is CompactMarketLiv
       new Set(value.receipts.map((r: CompactLiveReceipt) => r.transactionId)).size !== value.receipts.length ||
       !Array.isArray(value.audit) || value.audit.length > 20 ||
       ![value.lastDealAt, value.cooldownHighWater, value.attempts, value.confirmed, value.confirmedAmount, value.confirmedNetCreditsMilli, value.confirmedEnergy].every(compactCount) ||
+      value.blockedCounterparties !== undefined && (!Array.isArray(value.blockedCounterparties) || value.blockedCounterparties.length > MAX_COMPACT_BLOCKED_COUNTERPARTIES || !value.blockedCounterparties.every(validCompactCounterpartyBlock)) ||
       value.pending !== undefined && !validCompactPending(value.pending)) return false;
   return value.pending === undefined || value.lanes.some((lane: CompactLiveLane) => lane.roomName === value.pending.roomName && lane.resource === value.pending.resource);
 }

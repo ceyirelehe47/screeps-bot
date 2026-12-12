@@ -5726,6 +5726,104 @@ function parseSegmentSnapshot(segmentId, payload) {
   };
 }
 
+function summarizeCompactMarket(value) {
+  const live = objectOrNull(value);
+  if (!live) {
+    return {
+      available: false,
+      phase: null,
+      blocker: null,
+      lastReason: null,
+      lastPreflightAt: null,
+      lastPlanningAt: null,
+      lastCompleteAt: null,
+      lastDealAt: null,
+      attempts: null,
+      confirmed: null,
+      confirmedAmount: null,
+      confirmedNetCreditsMilli: null,
+      confirmedEnergy: null,
+      laneCount: 0,
+      lanes: [],
+      pending: null,
+      blockedCounterpartyCount: 0,
+      blockedCounterparties: [],
+      recentAudit: [],
+    };
+  }
+  const lanes = Array.isArray(live.lanes)
+    ? live.lanes
+        .map((lane) => {
+          const row = objectOrNull(lane);
+          if (!row || typeof row.roomName !== "string" || typeof row.resource !== "string") return null;
+          return `${row.roomName}:${row.resource}`;
+        })
+        .filter((entry) => entry !== null)
+    : [];
+  const rawPending = objectOrNull(live.pending);
+  const pending = rawPending
+    ? {
+        requestId: typeof rawPending.requestId === "string" ? rawPending.requestId : null,
+        roomName: typeof rawPending.roomName === "string" ? rawPending.roomName : null,
+        resource: typeof rawPending.resource === "string" ? rawPending.resource : null,
+        orderId: typeof rawPending.orderId === "string" ? rawPending.orderId : null,
+        orderRoom: typeof rawPending.orderRoom === "string" ? rawPending.orderRoom : null,
+        amount: finiteNumberOrNull(rawPending.amount),
+        grossPriceMilli: finiteNumberOrNull(rawPending.grossPriceMilli),
+        attemptAt: finiteNumberOrNull(rawPending.attemptAt),
+        status: typeof rawPending.status === "string" ? rawPending.status : null,
+      }
+    : null;
+  const rawBlocked = Array.isArray(live.blockedCounterparties) ? live.blockedCounterparties : [];
+  const blockedCounterparties = rawBlocked
+    .slice(0, 8)
+    .map((entry) => {
+      const row = objectOrNull(entry);
+      if (!row) return null;
+      return {
+        orderId: typeof row.orderId === "string" ? row.orderId : null,
+        roomName: typeof row.roomName === "string" ? row.roomName : null,
+        until: finiteNumberOrNull(row.until),
+        reason: typeof row.reason === "string" ? row.reason : null,
+        at: finiteNumberOrNull(row.at),
+      };
+    })
+    .filter((entry) => entry !== null);
+  const rawAudit = Array.isArray(live.audit) ? live.audit : [];
+  const recentAudit = rawAudit
+    .slice(-5)
+    .map((entry) => {
+      const row = objectOrNull(entry);
+      if (!row) return null;
+      return {
+        tick: finiteNumberOrNull(row.tick),
+        reason: typeof row.reason === "string" ? row.reason : null,
+      };
+    })
+    .filter((entry) => entry !== null);
+  return {
+    available: true,
+    phase: typeof live.phase === "string" ? live.phase : null,
+    blocker: typeof live.blocker === "string" ? live.blocker : null,
+    lastReason: typeof live.lastReason === "string" ? live.lastReason : null,
+    lastPreflightAt: finiteNumberOrNull(live.lastPreflightAt),
+    lastPlanningAt: finiteNumberOrNull(live.lastPlanningAt),
+    lastCompleteAt: finiteNumberOrNull(live.lastCompleteAt),
+    lastDealAt: finiteNumberOrNull(live.lastDealAt),
+    attempts: finiteNumberOrNull(live.attempts),
+    confirmed: finiteNumberOrNull(live.confirmed),
+    confirmedAmount: finiteNumberOrNull(live.confirmedAmount),
+    confirmedNetCreditsMilli: finiteNumberOrNull(live.confirmedNetCreditsMilli),
+    confirmedEnergy: finiteNumberOrNull(live.confirmedEnergy),
+    laneCount: lanes.length,
+    lanes: lanes.slice(0, 16),
+    pending,
+    blockedCounterpartyCount: rawBlocked.length,
+    blockedCounterparties,
+    recentAudit,
+  };
+}
+
 function extractAnalyticsData(parsed) {
   let production = null;
   let moduleCpu = null;
@@ -5771,6 +5869,7 @@ function extractFixtureResourceControlData(parsed) {
       dataResourceControlLogistics: null,
       runtimeMarketSaleAutomation: null,
       dataDirectAutomation: null,
+      dataMarketLive: null,
     };
   }
 
@@ -5785,6 +5884,7 @@ function extractFixtureResourceControlData(parsed) {
     !Array.isArray(data.marketSaleAutomation)
       ? data.marketSaleAutomation
       : null;
+  const dataMarketLive = objectOrNull(objectOrNull(data?.market)?.live);
 
   return {
     runtimeResourceControl:
@@ -5822,6 +5922,7 @@ function extractFixtureResourceControlData(parsed) {
       )
         ? dataMarketSaleAutomation.directAutomation
         : null,
+    dataMarketLive,
   };
 }
 
@@ -6119,6 +6220,7 @@ async function fetchResourceControlData(config, shard) {
     runtimeHub,
     runtimeMarketSaleAutomation,
     dataDirectAutomation,
+    dataMarketLive,
   ] =
     await Promise.all([
     fetchCoherentResourceControlPair(readMemoryPath),
@@ -6135,6 +6237,7 @@ async function fetchResourceControlData(config, shard) {
           shard,
           "data.marketSaleAutomation.directAutomation",
         ),
+    fetchOptionalMemoryPath(config, shard, "data.market.live"),
   ]);
   const {
     transferTaskStore,
@@ -6151,6 +6254,7 @@ async function fetchResourceControlData(config, shard) {
     snapshotCoherence: resourceControlPair.snapshotCoherence,
     runtimeMarketSaleAutomation,
     dataDirectAutomation,
+    dataMarketLive,
   };
 }
 
@@ -6168,6 +6272,7 @@ async function fetchMemorySnapshot(config, options = {}) {
       runtimeHub,
       runtimeMarketSaleAutomation,
       dataDirectAutomation,
+      dataMarketLive,
     } = fixtureResourceControl;
     const fixtureMemoryPathReader =
       createFixtureMemoryPathReader(parsed);
@@ -6206,6 +6311,7 @@ async function fetchMemorySnapshot(config, options = {}) {
         runtimeMarketSaleAutomation,
         dataDirectAutomation,
       ),
+      compactMarket: summarizeCompactMarket(dataMarketLive),
     };
     Object.defineProperty(snapshot, "_resourceControlCpuPhaseEvidence", {
       value: cpuPhaseEvidence,
@@ -6231,6 +6337,7 @@ async function fetchMemorySnapshot(config, options = {}) {
     snapshotCoherence,
     runtimeMarketSaleAutomation,
     dataDirectAutomation,
+    dataMarketLive,
   } = options.includeResourceControl === false
     ? {
       runtimeResourceControl: null,
@@ -6240,6 +6347,7 @@ async function fetchMemorySnapshot(config, options = {}) {
       snapshotCoherence: UNVERIFIED_LOGISTICS_SNAPSHOT,
       runtimeMarketSaleAutomation: null,
       dataDirectAutomation: null,
+      dataMarketLive: null,
     }
     : await fetchResourceControlData(config, config.shard);
 
@@ -6263,6 +6371,7 @@ async function fetchMemorySnapshot(config, options = {}) {
       runtimeMarketSaleAutomation,
       dataDirectAutomation,
     ),
+    compactMarket: summarizeCompactMarket(dataMarketLive),
   };
   Object.defineProperty(snapshot, "_resourceControlCpuPhaseEvidence", {
     value: cpuPhaseEvidence,
@@ -6400,6 +6509,7 @@ function summarizeState(state) {
     hub: memory?.hub ?? null,
     resourceControl: memory?.resourceControl ?? null,
     marketSaleAutomation: memory?.marketSaleAutomation ?? null,
+    compactMarket: memory?.compactMarket ?? null,
     cpuMonitorAvailable: latestCpu ? latestCpu.available : false,
     cpuMonitorVersion: latestCpu ? latestCpu.version : null,
     cpuMonitorSource: latestCpu ? latestCpu.source : null,
@@ -6560,7 +6670,7 @@ function logMemorySnapshot(snapshot) {
       : "n/a";
     console.log(
       boundedMonitorLogLine(
-        `[monitor][memory] tick=${summary.latestTick ?? "n/a"} rooms=${summary.roomCount} workers=${summary.totals.workers} carriers=${summary.totals.carriers} loose=${summary.totals.looseEnergy} [legacy] moduleCpuTick=${legacy.tick ?? "n/a"} moduleCpuUsed=${legacy.totalUsed ?? "n/a"} topPhase=${legacyTop}${hubStr(snapshot.hub)}${resourceControlStr(snapshot.resourceControl)}${marketSaleStr(snapshot.marketSaleAutomation)} remaining=${snapshot.rateLimit.remaining ?? "?"}`,
+        `[monitor][memory] tick=${summary.latestTick ?? "n/a"} rooms=${summary.roomCount} workers=${summary.totals.workers} carriers=${summary.totals.carriers} loose=${summary.totals.looseEnergy} [legacy] moduleCpuTick=${legacy.tick ?? "n/a"} moduleCpuUsed=${legacy.totalUsed ?? "n/a"} topPhase=${legacyTop}${hubStr(snapshot.hub)}${resourceControlStr(snapshot.resourceControl)}${marketSaleStr(snapshot.marketSaleAutomation)}${compactMarketStr(snapshot.compactMarket)} remaining=${snapshot.rateLimit.remaining ?? "?"}`,
       ),
     );
     return;
@@ -6568,7 +6678,7 @@ function logMemorySnapshot(snapshot) {
 
   console.log(
     boundedMonitorLogLine(
-      `[monitor][memory] tick=${summary.latestTick ?? "n/a"} rooms=${summary.roomCount} workers=${summary.totals.workers} carriers=${summary.totals.carriers} loose=${summary.totals.looseEnergy} [cpu-v${cpuVersion}|${cpuSource}] cpuTick=${cpuTick} cpuUsed=${cpuUsed}${emaStr}${fixedStr}${heapStr} topPhase=${topPhase}${hubStr(snapshot.hub)}${resourceControlStr(snapshot.resourceControl)}${marketSaleStr(snapshot.marketSaleAutomation)} remaining=${snapshot.rateLimit.remaining ?? "?"}`,
+      `[monitor][memory] tick=${summary.latestTick ?? "n/a"} rooms=${summary.roomCount} workers=${summary.totals.workers} carriers=${summary.totals.carriers} loose=${summary.totals.looseEnergy} [cpu-v${cpuVersion}|${cpuSource}] cpuTick=${cpuTick} cpuUsed=${cpuUsed}${emaStr}${fixedStr}${heapStr} topPhase=${topPhase}${hubStr(snapshot.hub)}${resourceControlStr(snapshot.resourceControl)}${marketSaleStr(snapshot.marketSaleAutomation)}${compactMarketStr(snapshot.compactMarket)} remaining=${snapshot.rateLimit.remaining ?? "?"}`,
     ),
   );
 }
@@ -6679,6 +6789,11 @@ function marketSaleStr(marketSaleAutomation) {
   return ` marketSale=${marketSaleAutomation.phase ?? "n/a"} shadow=${marketSaleAutomation.shadowConsecutiveCycles ?? "n/a"} orders=${marketSaleAutomation.managedOrderCount ?? "n/a"}${directMarketSaleStr(marketSaleAutomation.direct)}`;
 }
 
+function compactMarketStr(compactMarket) {
+  if (!compactMarket || !compactMarket.available) return "";
+  return ` compactMarket=${compactMarket.phase ?? "n/a"} blocker=${compactMarket.blocker ?? "none"} pending=${compactMarket.pending ? 1 : 0} confirmed=${compactMarket.confirmed ?? "n/a"} lastDeal=${compactMarket.lastDealAt ?? "n/a"} blockedCp=${compactMarket.blockedCounterpartyCount ?? 0}`;
+}
+
 function logSegmentSnapshot(snapshot) {
   const parsed = snapshot.snapshot.parsed;
   const tick = parsed && typeof parsed === "object" && typeof parsed.tick === "number" ? parsed.tick : "n/a";
@@ -6752,6 +6867,7 @@ async function fetchWithShardFallback(config) {
       snapshotCoherence,
       runtimeMarketSaleAutomation,
       dataDirectAutomation,
+      dataMarketLive,
     } = await fetchResourceControlData(config, bestShardValue);
     bestResult.resourceControl = summarizeResourceControl(
       runtimeResourceControl,
@@ -6771,6 +6887,7 @@ async function fetchWithShardFallback(config) {
       runtimeMarketSaleAutomation,
       dataDirectAutomation,
     );
+    bestResult.compactMarket = summarizeCompactMarket(dataMarketLive);
     bestResult.selectedShard = bestShard;
     bestResult.shardCandidates = shardResults;
   }
