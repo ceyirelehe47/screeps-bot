@@ -5,6 +5,7 @@ import { isHealthyResourceTransferTaskReservation } from "@/runtime/logistics/re
 import { getMarketSaleTerminalExposure } from "@/runtime/marketSaleExposure";
 import { getPowerCreepOpsShipmentNeed } from "@/runtime/powerCreepOpsPolicy";
 import { DEFAULT_TERMINAL_ENERGY_RESERVE } from "@/runtime/roomEnergyPolicy";
+import { isRoomInReserveMode } from "@/runtime/roomReserve";
 /** 从 resourceControl.ts 分离的独立职责模块；共享状态仅由此处持有。 */
 import { terminalFeedBoundTaskIdentity } from "@/runtime/terminalFeedTarget";
 import {
@@ -120,9 +121,45 @@ const MARKET_TERMINAL_ENERGY_BASE_RESERVE = DEFAULT_TERMINAL_ENERGY_RESERVE;
 const MARKET_TERMINAL_ENERGY_MIN_FREE_CAPACITY = 40_000;
 const MARKET_TERMINAL_ENERGY_EVIDENCE_TTL = 1;
 const MARKET_TERMINAL_ENERGY_MAX_CONTRIBUTIONS = 64;
+const SURVIVAL_ENERGY_DONOR_BUFFER = 30_000;
 
 function isEnergyExportEligible(snapshot: ResourceControlSnapshot): boolean {
   return snapshot.storageEnergy >= snapshot.energyExportStart;
+}
+
+function getEffectiveLocalEnergy(snapshot: ResourceControlSnapshot): number {
+  return (
+    snapshot.storageEnergy +
+    Math.max(0, snapshot.terminalEnergy - snapshot.terminalEnergyReserve)
+  );
+}
+
+function getSurvivalEnergyDonorFloor(snapshot: ResourceControlSnapshot): number {
+  return Math.min(
+    snapshot.energyTarget,
+    snapshot.energyFloor + SURVIVAL_ENERGY_DONOR_BUFFER,
+  );
+}
+
+export function getSurvivalEnergyNeed(
+  snapshot: ResourceControlSnapshot,
+): number {
+  if (snapshot.storageEnergy >= snapshot.energyFloor) {
+    return 0;
+  }
+  return Math.max(0, snapshot.energyFloor - getEffectiveLocalEnergy(snapshot));
+}
+
+function isSurvivalEnergyDonorEligible(
+  snapshot: ResourceControlSnapshot,
+): boolean {
+  if (isRoomInReserveMode(snapshot.roomName)) {
+    return false;
+  }
+  return (
+    snapshot.storageEnergy >= snapshot.energyFloor &&
+    getEffectiveLocalEnergy(snapshot) > getSurvivalEnergyDonorFloor(snapshot)
+  );
 }
 
 function getTerminalStagingObservation(
@@ -386,6 +423,39 @@ export function getEnergyBalancingSurplus(
     return 0;
   }
   return getProtectedEnergySurplus(snapshot, context, excludeTaskId);
+}
+
+/**
+ * 紧急生存能量救援预算：当接收房跌破 `energyFloor` 且全帝国暂无达到
+ * `energyExportStart` 的房间时，允许非 RESERVE 且高于 `energyFloor + 30k`
+ * 的健康房在不触碰自身安全垫的前提下向危急房输血。
+ */
+export function getSurvivalEnergyRescueSurplus(
+  snapshot: ResourceControlSnapshot,
+  context: ResourceControlTransferContext,
+  excludeTaskId?: string,
+): number {
+  if (!isSurvivalEnergyDonorEligible(snapshot)) {
+    return 0;
+  }
+  const donorFloor = getSurvivalEnergyDonorFloor(snapshot);
+  return Math.max(
+    0,
+    getEffectiveLocalEnergy(snapshot) -
+      donorFloor -
+      getProductionCommitmentAmount(
+        snapshot.roomName,
+        RESOURCE_ENERGY,
+        context,
+      ) -
+      getHealthyOutgoingCommitment(
+        snapshot.roomName,
+        RESOURCE_ENERGY,
+        context,
+        excludeTaskId,
+      ) -
+      getOutgoingTransactionFeeReserve(snapshot, context, excludeTaskId),
+  );
 }
 
 function getProtectedEnergySurplus(
@@ -1828,9 +1898,12 @@ function reserveEnergyDeficitStagingBatch(
   context: ResourceControlTransferContext,
   capacityConfig: ResourceCapacityConfig,
 ): TerminalStagingBatch | undefined {
+  const normalExportEligible = isEnergyExportEligible(source);
+  const survivalRescueOnly =
+    !normalExportEligible && isSurvivalEnergyDonorEligible(source);
   if (
     !source.storage ||
-    !isEnergyExportEligible(source) ||
+    (!normalExportEligible && !survivalRescueOnly) ||
     (context.healthyOutgoingByRoomResource.get(
       roomResourceKey(source.roomName, RESOURCE_ENERGY),
     ) || 0) > 0
@@ -1838,13 +1911,16 @@ function reserveEnergyDeficitStagingBatch(
     return undefined;
   }
 
-  const sourceEnergyBudget = getEnergyBalancingSurplus(source, context);
+  const sourceEnergyBudget = normalExportEligible
+    ? getEnergyBalancingSurplus(source, context)
+    : getSurvivalEnergyRescueSurplus(source, context);
   if (sourceEnergyBudget <= 0) return undefined;
   const { feedCapacity } = getTerminalLogisticsCapacityPlan(
     source,
     capacityConfig,
   );
   if (feedCapacity <= 0) return undefined;
+  const survivalDonorFloor = getSurvivalEnergyDonorFloor(source);
 
   const canStageBatch = (amount: number, receiverRoomName: string): boolean => {
     const transactionFee = Game.market.calcTransactionCost(
@@ -1861,11 +1937,25 @@ function reserveEnergyDeficitStagingBatch(
       },
     });
     if (!energyDraft) return true;
-    return (
-      energyDraft.type === "terminal_feed" &&
-      energyDraft.steps.reduce((sum, step) => sum + step.amount, 0) <=
-        feedCapacity
+    const feedAmount = energyDraft.steps.reduce(
+      (sum, step) => sum + step.amount,
+      0,
     );
+    if (
+      survivalRescueOnly &&
+      source.storageEnergy - feedAmount < survivalDonorFloor
+    ) {
+      return false;
+    }
+    return energyDraft.type === "terminal_feed" && feedAmount <= feedCapacity;
+  };
+
+  const getReceiverTargetNeed = (receiver: ResourceControlSnapshot): number => {
+    const planningNeed = planningEnergyNeedByRoom.get(receiver.roomName) || 0;
+    if (!survivalRescueOnly) {
+      return planningNeed;
+    }
+    return Math.min(planningNeed, getSurvivalEnergyNeed(receiver));
   };
 
   const receivers = snapshots
@@ -1875,19 +1965,17 @@ function reserveEnergyDeficitStagingBatch(
     .filter(
       (receiver) => !context.healthyIncomingEnergyRooms.has(receiver.roomName),
     )
-    .filter(
-      (receiver) => (planningEnergyNeedByRoom.get(receiver.roomName) || 0) > 0,
-    )
+    .filter((receiver) => getReceiverTargetNeed(receiver) > 0)
     .sort((left, right) => {
-      const leftNeed = planningEnergyNeedByRoom.get(left.roomName) || 0;
-      const rightNeed = planningEnergyNeedByRoom.get(right.roomName) || 0;
+      const leftNeed = getReceiverTargetNeed(left);
+      const rightNeed = getReceiverTargetNeed(right);
       return (
         rightNeed - leftNeed || left.roomName.localeCompare(right.roomName)
       );
     });
 
   for (const receiver of receivers) {
-    const receiverNeed = planningEnergyNeedByRoom.get(receiver.roomName) || 0;
+    const receiverNeed = getReceiverTargetNeed(receiver);
     const receiverCapacity = context.receiverCapacityLedger.getAvailableAmount(
       receiver.roomName,
       RESOURCE_ENERGY,

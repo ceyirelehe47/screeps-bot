@@ -128,6 +128,8 @@ import type { ResourceControlMarketConfig } from "@/runtime/resourceMarketOperat
 import {
   computeLargestAffordableAmount,
   getEnergyBalancingSurplus,
+  getSurvivalEnergyNeed,
+  getSurvivalEnergyRescueSurplus,
   getMovableResourceAmount,
   getHubPendingImportResources,
   getCapacityReliefReceivableAmount,
@@ -674,11 +676,13 @@ function computeTransferAmount(
   receiverNeed: number,
   receiverCapacity: number,
   context: ResourceControlTransferContext,
+  donorBudgetOverride?: number,
 ): number {
   if (receiverNeed <= 0 || receiverCapacity <= 0) {
     return 0;
   }
-  const donorBudget = getEnergyBalancingSurplus(from, context);
+  const donorBudget =
+    donorBudgetOverride ?? getEnergyBalancingSurplus(from, context);
   const terminalBudget = Math.max(
     0,
     from.terminalEnergy - from.terminalEnergyReserve - getOutgoingTransactionFeeReserve(from, context),
@@ -873,6 +877,118 @@ function applyInternalBalancing(
       terminalBusy.add(donor.roomName);
       sendBudget.remaining -= 1;
       break;
+    }
+  }
+
+  if (sendBudget.remaining > 0) {
+    const rescueDonors = snapshots
+      .filter(
+        (snapshot) =>
+          snapshot.terminal.cooldown === 0 &&
+          !terminalBusy.has(snapshot.roomName) &&
+          getSurvivalEnergyRescueSurplus(snapshot, context) > 0,
+      )
+      .sort(
+        (left, right) =>
+          getSurvivalEnergyRescueSurplus(right, context) -
+          getSurvivalEnergyRescueSurplus(left, context),
+      );
+    const rescueReceivers = receivers
+      .filter((snapshot) => getSurvivalEnergyNeed(snapshot) > 0)
+      .sort((left, right) => {
+        const needDiff =
+          getSurvivalEnergyNeed(right) - getSurvivalEnergyNeed(left);
+        return needDiff || left.roomName.localeCompare(right.roomName);
+      });
+
+    for (const donor of rescueDonors) {
+      if (sendBudget.remaining <= 0) break;
+      if (terminalBusy.has(donor.roomName)) continue;
+      const donorBudget = getSurvivalEnergyRescueSurplus(donor, context);
+      if (donorBudget <= 0) continue;
+
+      for (const receiver of rescueReceivers) {
+        if (donor.roomName === receiver.roomName) continue;
+        const receiverNeed = Math.min(
+          remainingEnergyNeedByRoom.get(receiver.roomName) || 0,
+          getSurvivalEnergyNeed(receiver),
+        );
+        if (receiverNeed <= 0) continue;
+        const receiverCapacity =
+          context.receiverCapacityLedger.getAvailableAmount(
+            receiver.roomName,
+            RESOURCE_ENERGY,
+          );
+        const amount = computeTransferAmount(
+          donor,
+          receiver,
+          receiverNeed,
+          receiverCapacity,
+          context,
+          donorBudget,
+        );
+        if (amount < Math.min(1000, donor.transferBatchSize)) continue;
+
+        const transactionCost = Game.market.calcTransactionCost(
+          amount,
+          donor.roomName,
+          receiver.roomName,
+        );
+        if (
+          !canTerminalSendPreserveMarketSaleExposure(
+            donor.terminal,
+            RESOURCE_ENERGY,
+            amount,
+            transactionCost,
+          )
+        ) {
+          actions.push(
+            `send-blocked:${donor.roomName}->${receiver.roomName}:market-sale-exposure`,
+          );
+          continue;
+        }
+
+        const code = executeTerminalSend({
+          terminal: donor.terminal,
+          resourceType: RESOURCE_ENERGY,
+          amount,
+          transactionCost,
+          destinationRoomName: receiver.roomName,
+          actor: "resourceControl:survival-rescue",
+          description: "resourceControl:survival-rescue",
+        });
+        if (code !== OK) {
+          actions.push(
+            `send-failed:${donor.roomName}->${receiver.roomName}:code=${code}`,
+          );
+          continue;
+        }
+        recordFixedCpuAction("resourceControl");
+        const transferCost = applyPostSendDelta(
+          donor,
+          receiver,
+          RESOURCE_ENERGY,
+          amount,
+        );
+        context.receiverCapacityLedger.applySend(
+          receiver.roomName,
+          RESOURCE_ENERGY,
+          amount,
+        );
+        remainingEnergyNeedByRoom.set(
+          receiver.roomName,
+          Math.max(
+            0,
+            (remainingEnergyNeedByRoom.get(receiver.roomName) || 0) - amount,
+          ),
+        );
+        actions.push(
+          `send:${donor.roomName}->${receiver.roomName}:energy=${amount}:cost=${transferCost}:survival-rescue`,
+        );
+        terminalBusy.add(donor.roomName);
+        sendBudget.remaining -= 1;
+        break;
+      }
     }
   }
 

@@ -717,4 +717,90 @@ describe("runResourceControl terminal feed tasks", () => {
       steps: [expect.objectContaining({ resource: RESOURCE_ENERGY, amount: 10_000, destinationFreeCapacityFloor: 0 })],
     });
   });
+
+  it("全帝国均低于250k出口线时，健康房仍为 survival 危急房备货且守住自身150k安全垫", () => {
+    const donor = createRoom({
+      name: "E1N57",
+      storageResources: { [RESOURCE_ENERGY]: 195_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 25_000 },
+    });
+    const survival = createRoom({
+      name: "E3N54",
+      storageResources: { [RESOURCE_ENERGY]: 2_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 25_000 },
+    });
+    Game.rooms = { [donor.name]: donor, [survival.name]: survival };
+
+    runResourceControl();
+
+    const feedTask = getCarrierTasksByRoom(donor.name)[`resourceControl:terminal_feed:${donor.name}:energy`];
+    expect(feedTask).toBeDefined();
+    expect(feedTask.steps[0]?.resource).toBe(RESOURCE_ENERGY);
+    expect(feedTask.steps[0]?.amount).toBeGreaterThan(0);
+    expect(195_000 - (feedTask.steps[0]?.amount || 0)).toBeGreaterThanOrEqual(150_000);
+  });
+
+  it("全帝国均低于250k出口线时，备好终端能量的健康房会立即向 survival 危急房送能", () => {
+    const donor = createRoom({
+      name: "E1N57",
+      storageResources: { [RESOURCE_ENERGY]: 180_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 40_000 },
+    });
+    const survival = createRoom({
+      name: "E3N54",
+      storageResources: { [RESOURCE_ENERGY]: 2_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 25_000 },
+    });
+    Game.rooms = { [donor.name]: donor, [survival.name]: survival };
+
+    runResourceControl();
+
+    expect(donor.terminal!.send).toHaveBeenCalledWith(
+      RESOURCE_ENERGY,
+      expect.any(Number),
+      survival.name,
+      "resourceControl:survival-rescue",
+    );
+  });
+
+  it("接收房未跌破 energyFloor 时，低于250k的房间不触发紧急救援以避免震荡", () => {
+    const donor = createRoom({
+      name: "E1N57",
+      storageResources: { [RESOURCE_ENERGY]: 210_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 45_000 },
+    });
+    const balanced = createRoom({
+      name: "E5N59",
+      storageResources: { [RESOURCE_ENERGY]: 170_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 25_000 },
+    });
+    Game.rooms = { [donor.name]: donor, [balanced.name]: balanced };
+
+    runResourceControl();
+
+    expect(donor.terminal!.send).not.toHaveBeenCalled();
+    expect(getCarrierTasksByRoom(donor.name)[`resourceControl:terminal_feed:${donor.name}:energy`]).toBeUndefined();
+  });
+
+  it("处于 RESERVE 状态的房间即使高于150k也不充当生存救援供能房", () => {
+    const reservedDonor = createRoom({
+      name: "E7N57",
+      storageResources: { [RESOURCE_ENERGY]: 190_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 40_000 },
+    });
+    const survival = createRoom({
+      name: "E3N54",
+      storageResources: { [RESOURCE_ENERGY]: 2_000 },
+      terminalResources: { [RESOURCE_ENERGY]: 25_000 },
+    });
+    Game.flags = {
+      RESERVE_E7N57: { name: "RESERVE_E7N57", pos: { roomName: reservedDonor.name } } as Flag,
+    };
+    Game.rooms = { [reservedDonor.name]: reservedDonor, [survival.name]: survival };
+
+    runResourceControl();
+
+    expect(reservedDonor.terminal!.send).not.toHaveBeenCalled();
+    expect(getCarrierTasksByRoom(reservedDonor.name)[`resourceControl:terminal_feed:${reservedDonor.name}:energy`]).toBeUndefined();
+  });
 });

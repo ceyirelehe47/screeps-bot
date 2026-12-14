@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createRuntimeSourceMapModule, assertModuleSize } from "./scripts/lib/runtimeSourceMap.cjs";
-import { assertDeployableGitState, diffRemoteModules } from "./scripts/lib/deployGuard.cjs";
+import { assertDeployableGitState, diffRemoteModules, resolveConfiguredDeployBranch } from "./scripts/lib/deployGuard.cjs";
 
 const require = createRequire(import.meta.url);
 const packageJson = require("./package.json");
@@ -70,7 +70,11 @@ const deployGuardResult = isProductionDeploy
   : null;
 
 const buildDirty = gitStatusOutput.length > 0;
-const configuredDeployBranch = config?.branch === "auto" || !config?.branch ? buildBranch || "default" : config.branch;
+const configuredDeployBranch = resolveConfiguredDeployBranch({
+  configuredBranch: config?.branch,
+  explicitBranch: process.env.DEPLOY_BRANCH || process.env.SCREEPS_DEPLOY_BRANCH,
+  currentBranch: buildBranch,
+});
 const deployBranch = deployGuardResult?.branch ?? configuredDeployBranch;
 
 if (buildDirty && !isProductionDeploy) {

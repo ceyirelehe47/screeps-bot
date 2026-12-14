@@ -25,6 +25,11 @@ interface DeployGuardModule {
     configuredBranch: string;
     allowDirty?: boolean;
   }): { branch: string; dirty: boolean };
+  resolveConfiguredDeployBranch(input: {
+    configuredBranch?: string;
+    explicitBranch?: string;
+    currentBranch?: string;
+  }): string;
   computeModulesHash(modules: Record<string, string | { binary: string }>): string;
   diffRemoteModules(
     localModules: Record<string, string | { binary: string }>,
@@ -150,6 +155,43 @@ describe("assertDeployableGitState", () => {
       allowDirty: true,
     });
     expect(result.dirty).toBe(true);
+  });
+});
+
+describe("resolveConfiguredDeployBranch", () => {
+  it("defaults to 'default' for offline build-only runs even when git branch is 'main'", () => {
+    expect(
+      deployGuard.resolveConfiguredDeployBranch({
+        configuredBranch: undefined,
+        explicitBranch: undefined,
+        currentBranch: "main",
+      }),
+    ).toBe("default");
+  });
+
+  it("prefers explicit DEPLOY_BRANCH over config and git branch", () => {
+    expect(
+      deployGuard.resolveConfiguredDeployBranch({
+        configuredBranch: "default",
+        explicitBranch: "canary-1",
+        currentBranch: "main",
+      }),
+    ).toBe("canary-1");
+  });
+
+  it("maps branch=auto to the current git branch and falls back to default when detached", () => {
+    expect(
+      deployGuard.resolveConfiguredDeployBranch({
+        configuredBranch: "auto",
+        currentBranch: "feature/x",
+      }),
+    ).toBe("feature/x");
+    expect(
+      deployGuard.resolveConfiguredDeployBranch({
+        configuredBranch: "auto",
+        currentBranch: "",
+      }),
+    ).toBe("default");
   });
 });
 

@@ -126,4 +126,40 @@ function diffRemoteModules(localModules, remoteModules) {
   };
 }
 
-module.exports = { DEPLOY_GUARD_ERROR, parseGitStatusPorcelain, assertDeployableGitState, computeModulesHash, diffRemoteModules };
+/**
+ * 解析非生产直推构建（如离线 `env -u DEST npm run build` 或 `DEST:local`）的 Screeps 目标分支。
+ *
+ * 约定：
+ * - 显式指定 `explicitBranch`（`DEPLOY_BRANCH` / `SCREEPS_DEPLOY_BRANCH`）优先；
+ * - 仅当分支配置明确为 `"auto"` 时才映射到当前 git 分支名；
+ * - 未配置 `.secret.json` 目标（`configuredBranch` 为空）时默认 `"default"`，
+ *   避免服务器离线构建把 git 分支 `"main"` 误写入 `__BUILD_DEPLOY_BRANCH__`
+ *   导致线上 `Memory.runtime.lastDeployBranch` 与实际 Screeps 分支不一致。
+ *
+ * @param {object} input
+ * @param {string | undefined} [input.configuredBranch]
+ * @param {string | undefined} [input.explicitBranch]
+ * @param {string | undefined} [input.currentBranch]
+ * @returns {string}
+ */
+function resolveConfiguredDeployBranch({ configuredBranch, explicitBranch, currentBranch }) {
+  const explicit = typeof explicitBranch === "string" ? explicitBranch.trim() : "";
+  const configured = typeof configuredBranch === "string" ? configuredBranch.trim() : "";
+  const selected = explicit || configured;
+  if (!selected) {
+    return "default";
+  }
+  if (selected === "auto") {
+    return (typeof currentBranch === "string" ? currentBranch.trim() : "") || "default";
+  }
+  return selected;
+}
+
+module.exports = {
+  DEPLOY_GUARD_ERROR,
+  parseGitStatusPorcelain,
+  assertDeployableGitState,
+  resolveConfiguredDeployBranch,
+  computeModulesHash,
+  diffRemoteModules,
+};
