@@ -1344,24 +1344,70 @@ function upsertReserverConfig(task: RemoteMiningTask, config: RemoteMiningConfig
   );
 }
 
-/** 外矿派工与 worker 使用同一份目标范围，包括人工放置的工地和道路。 */
-export function getRemoteInfrastructureWork(room: Room) {
+function isOwnedRemoteContainer(
+  structure: Structure,
+  roomName: string,
+  task: RemoteMiningTask | undefined,
+  plannedContainerKeys: Set<string>,
+  sourcePositions: readonly RoomPosition[],
+): boolean {
+  if (!task || !structure.pos) return false;
+  if (plannedContainerKeys.has(`${structure.pos.x}:${structure.pos.y}`)) {
+    return true;
+  }
+  return sourcePositions.some(
+    sourcePos =>
+      sourcePos.roomName === roomName &&
+      Math.abs(structure.pos.x - sourcePos.x) <= 2 &&
+      Math.abs(structure.pos.y - sourcePos.y) <= 2,
+  );
+}
+
+/** 外矿派工与 worker 使用同一份目标范围：己方工地/建筑、计划内道路，以及我方矿点容器。 */
+export function getRemoteInfrastructureWork(
+  room: Room,
+  task: RemoteMiningTask | undefined = Memory.data?.remoteMining?.[room.name],
+) {
   const context = getTickContextService().getRoomContext(room);
   const sites = context?.getConstructionSites() ?? room.find(FIND_CONSTRUCTION_SITES);
   const structures = context?.getStructures() ?? room.find(FIND_STRUCTURES);
+
+  const plannedRoadKeys = new Set(
+    (task?.roadPlan?.positions ?? [])
+      .filter(pos => pos.roomName === room.name)
+      .map(pos => `${pos.x}:${pos.y}`),
+  );
+  const plannedContainerKeys = new Set(
+    Object.values(task?.containerPositions ?? {})
+      .filter(pos => pos.roomName === room.name)
+      .map(pos => `${pos.x}:${pos.y}`),
+  );
+  const sourcePositions: RoomPosition[] = [];
+  for (const sourceId of task?.sourceIds ?? []) {
+    const source = Game.getObjectById?.(sourceId as Id<Source>);
+    if (source?.pos) sourcePositions.push(source.pos);
+  }
+
   return {
     sites: sites.filter(site => site.my),
-    damaged: structures.filter(structure => structure.hits < structure.hitsMax && (
-      structure.structureType === STRUCTURE_ROAD || structure.structureType === STRUCTURE_CONTAINER ||
-      ("my" in structure && structure.my === true)
-    )),
+    damaged: structures.filter(structure => {
+      if (structure.hits >= structure.hitsMax) return false;
+      if ("my" in structure && structure.my === true) return true;
+      if (structure.structureType === STRUCTURE_ROAD) {
+        return !!structure.pos && plannedRoadKeys.has(`${structure.pos.x}:${structure.pos.y}`);
+      }
+      if (structure.structureType === STRUCTURE_CONTAINER) {
+        return isOwnedRemoteContainer(structure, room.name, task, plannedContainerKeys, sourcePositions);
+      }
+      return false;
+    }),
   };
 }
 
 function remoteNeedsInfrastructureWorker(task: RemoteMiningTask): boolean {
   const room = Game.rooms[task.targetRoom];
   if (task.status !== "active" || !room) return false;
-  const { sites, damaged } = getRemoteInfrastructureWork(room);
+  const { sites, damaged } = getRemoteInfrastructureWork(room, task);
   if (sites.length > 0) return true;
   if (damaged.length === 0) return false;
 

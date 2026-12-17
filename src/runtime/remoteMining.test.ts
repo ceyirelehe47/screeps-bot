@@ -154,9 +154,9 @@ describe("runRemoteMining first come assignment", () => {
     runRemoteMining(); expect(ensureRemoteMiningStore().W1N0.status).toBe("abandoned");
     Game.time = 150; runRemoteMining(); expect(ensureRemoteMiningStore().W1N0.status).toBe("scouting");
   });
-  it("仅有道路磨损或计划外己方工地时派工，任务清空后撤销出生配置", () => {
+  it("仅有计划内道路磨损或己方工地时派工，任务清空后撤销出生配置", () => {
     const home = createRclRoom("W1N1", 7);
-    const road = { structureType: STRUCTURE_ROAD, hits: 4_000, hitsMax: 5_000 };
+    const road = { structureType: STRUCTURE_ROAD, pos: { x: 10, y: 12, roomName: "W1N0" }, hits: 4_000, hitsMax: 5_000 };
     const sites = [{ my: false, structureType: STRUCTURE_ROAD }];
     const remote = createVisibleTargetRoom("W1N0", {
       structures: [road as Structure], sites: sites as ConstructionSite[],
@@ -165,8 +165,11 @@ describe("runRemoteMining first come assignment", () => {
     Game.spawns.Spawn1 = createSpawn(home);
     Memory.data = {};
     const store = ensureRemoteMiningStore();
-    store.W1N0 = { sourceRoom: home.name, targetRoom: remote.name, status: "active",
-      sourceIds: ["src1"], assignedAt: 1, updatedAt: 1 };
+    store.W1N0 = {
+      sourceRoom: home.name, targetRoom: remote.name, status: "active",
+      sourceIds: ["src1"], assignedAt: 1, updatedAt: 1,
+      roadPlan: { positions: [{ x: 10, y: 12, roomName: "W1N0" }], generatedAt: 1 },
+    };
     const name = getRemoteWorkerConfigName(home.name, remote.name);
     const config = () => {
       Game.time++;
@@ -657,7 +660,7 @@ describe("外矿效率与 NPC 防御升级回归", () => {
 
   it("道路轻度磨损 (>80%) 不新派 remoteWorker，达到 80% 才派工并在岗修满", () => {
     const home = createRclRoom("W1N1", 8);
-    const road = { structureType: STRUCTURE_ROAD, hits: 4_900, hitsMax: 5_000 } as Structure;
+    const road = { structureType: STRUCTURE_ROAD, pos: { x: 15, y: 20, roomName: "W1N0" }, hits: 4_900, hitsMax: 5_000 } as Structure;
     const remote = createVisibleTargetRoom("W1N0", { structures: [road] });
     Game.rooms = { W1N1: home, W1N0: remote };
     Game.spawns.Spawn1 = createSpawn(home);
@@ -665,6 +668,7 @@ describe("外矿效率与 NPC 防御升级回归", () => {
     store.W1N0 = {
       sourceRoom: "W1N1", targetRoom: "W1N0", status: "active",
       sourceIds: ["src1"], assignedAt: 1, updatedAt: 1,
+      roadPlan: { positions: [{ x: 15, y: 20, roomName: "W1N0" }], generatedAt: 1 },
     };
     const workerCfg = getRemoteWorkerConfigName("W1N1", "W1N0");
 
@@ -682,6 +686,54 @@ describe("外矿效率与 NPC 防御升级回归", () => {
     Game.time++;
     processRemoteConfigLifecycle(store, getRemoteMiningConfig());
     expect(ensureConfigStore()[workerCfg]?.roomName).toBe("W1N1");
+  });
+
+  it("忽略不属于我方 roadPlan 的道路与非矿点容器，不为其派工", () => {
+    const home = createRclRoom("W1N1", 8);
+    const foreignRoad = {
+      id: "road-foreign", structureType: STRUCTURE_ROAD,
+      pos: { x: 33, y: 9, roomName: "W1N0" }, hits: 1_000, hitsMax: 5_000,
+    } as Structure;
+    const foreignContainer = {
+      id: "container-foreign", structureType: STRUCTURE_CONTAINER,
+      pos: { x: 5, y: 5, roomName: "W1N0" }, hits: 50_000, hitsMax: 250_000,
+    } as Structure;
+    const plannedRoad = {
+      id: "road-ours", structureType: STRUCTURE_ROAD,
+      pos: { x: 31, y: 24, roomName: "W1N0" }, hits: 5_000, hitsMax: 5_000,
+    } as Structure;
+    const plannedContainer = {
+      id: "container-ours", structureType: STRUCTURE_CONTAINER,
+      pos: { x: 45, y: 44, roomName: "W1N0" }, hits: 250_000, hitsMax: 250_000,
+    } as Structure;
+    const remote = createVisibleTargetRoom("W1N0", {
+      structures: [foreignRoad, foreignContainer, plannedRoad, plannedContainer],
+    });
+    Game.rooms = { W1N1: home, W1N0: remote };
+    Game.spawns.Spawn1 = createSpawn(home);
+    const store = ensureRemoteMiningStore();
+    store.W1N0 = {
+      sourceRoom: "W1N1", targetRoom: "W1N0", status: "active",
+      sourceIds: ["src1"], assignedAt: 1, updatedAt: 1,
+      roadPlan: { positions: [{ x: 31, y: 24, roomName: "W1N0" }], generatedAt: 1 },
+      containerPositions: { src1: { x: 45, y: 44, roomName: "W1N0" } },
+    };
+    const workerCfg = getRemoteWorkerConfigName("W1N1", "W1N0");
+
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(ensureConfigStore()[workerCfg]).toBeUndefined();
+
+    // 即使尚未生成 roadPlan，也不接管房间内遗留道路
+    delete store.W1N0.roadPlan;
+    Game.time++;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(ensureConfigStore()[workerCfg]).toBeUndefined();
+
+    // 我方矿点容器受损则立即派工
+    plannedContainer.hits = 150_000;
+    Game.time++;
+    processRemoteConfigLifecycle(store, getRemoteMiningConfig());
+    expect(ensureConfigStore()[workerCfg]).toMatchObject({ role: "remoteWorker", roomName: "W1N1" });
   });
 
   it("NPC Invader 清除后 5 tick 即快速恢复采矿，强力双奶队触发第二防御槽位 defender:1", () => {

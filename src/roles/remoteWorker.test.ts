@@ -228,19 +228,29 @@ describe("remoteWorkerRole - repairs damaged source container", () => {
 });
 
 
-it("worker 在矿点以外抢修道路、建造己方工地，再修普通容器", () => {
+it("worker 抢修计划内道路、建造己方工地，再修己方容器，并忽略计划外道路", () => {
   const pos = makePos(25, 25, TARGET_ROOM);
   const road = { id: "road", structureType: STRUCTURE_ROAD, pos: makePos(12, 12, TARGET_ROOM), hits: 500, hitsMax: 5000 };
+  const foreignRoad = { id: "foreign-road", structureType: STRUCTURE_ROAD, pos: makePos(33, 9, TARGET_ROOM), hits: 100, hitsMax: 5000 };
   const container = { id: "container", structureType: STRUCTURE_CONTAINER, pos, hits: 200000, hitsMax: 250000 };
   const site = { structureType: STRUCTURE_ROAD, pos, my: true };
   const foreignSite = { ...site, my: false };
   const sites = [foreignSite, site];
-  const room = makeRoom(TARGET_ROOM, { structures: [container, road], constructionSites: sites });
+  Memory.data!.remoteMining![TARGET_ROOM].roadPlan = {
+    positions: [{ x: 12, y: 12, roomName: TARGET_ROOM }],
+    generatedAt: 50,
+  };
+  Memory.data!.remoteMining![TARGET_ROOM].containerPositions = {
+    "src-1": { x: 25, y: 25, roomName: TARGET_ROOM },
+  };
+  const room = makeRoom(TARGET_ROOM, { structures: [container, foreignRoad, road], constructionSites: sites });
   const creep = makeCreep({ room, energy: 600, pos });
+  creep.memory._remoteWorkerRepairTargetId = foreignRoad.id as Id<Structure>;
   const role = remoteWorkerRole(TARGET_ROOM);
 
   role.target(creep);
   expect(moveToTarget).toHaveBeenCalledWith(creep, road, 3);
+  expect(creep.memory._remoteWorkerRepairTargetId).toBe(road.id);
   Object.assign(creep, { pos: road.pos });
   Game.time++;
   role.target(creep);
@@ -256,6 +266,7 @@ it("worker 在矿点以外抢修道路、建造己方工地，再修普通容器
   Game.time++;
   role.target(creep);
   expect(creep.repair).toHaveBeenLastCalledWith(container);
+  expect(creep.repair).not.toHaveBeenCalledWith(foreignRoad);
   expect(creep.build).toHaveBeenCalledTimes(1);
 });
 
